@@ -67,6 +67,8 @@ jobs:
           else
             echo "say -o: unavailable (fixture falls back to tones)"
           fi
+          printf 'import ApplicationServices\nprint("AXIsProcessTrusted (swift interpreter):", AXIsProcessTrusted())\n' > "$RUNNER_TEMP/ax.swift"
+          swift "$RUNNER_TEMP/ax.swift" || echo "AXIsProcessTrusted probe failed"
       - name: UI walkthrough (skip live provider checks)
         timeout-minutes: 12
         env:
