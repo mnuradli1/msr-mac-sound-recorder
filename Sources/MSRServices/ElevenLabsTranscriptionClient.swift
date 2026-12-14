@@ -66,10 +66,12 @@ public final class ElevenLabsTranscriptionClient: Sendable {
     /// Uploads `audioURL` to ElevenLabs Scribe.
     ///
     /// HTTP 429/502/503 and `URLError`s raised before a connection opened (no internet,
-    /// cannot find/connect to host, DNS failure) are retried per `retryPolicy` (honoring
-    /// `Retry-After`). Everything else, including 500, 504, `.timedOut`,
-    /// `.networkConnectionLost` (the upload may already have been billed) and any
-    /// cancellation, is thrown immediately.
+    /// cannot find/connect to host, DNS failure) are retried here per `retryPolicy`
+    /// (honoring `Retry-After`). Everything else, including 500, 504, `.timedOut` and
+    /// `.networkConnectionLost`, is thrown immediately. Network failures are thrown as
+    /// `TranscriptionUploadError`, which says whether the whole upload had been sent: the
+    /// transcription queue retries only failures before that point (they cannot have been
+    /// processed or billed). Cancellation is thrown unchanged.
     /// - Parameter languageCode: Optional ISO-639 hint sent as the `language_code` field. Blank or
     ///   malformed values are ignored so the provider keeps auto-detecting the language.
     public func transcribe(audioURL: URL, apiKey: String, languageCode: String? = nil) async throws -> TranscribeResponse {
@@ -99,10 +101,15 @@ public final class ElevenLabsTranscriptionClient: Sendable {
             try Task.checkCancellation()
             let data: Data
             let response: URLResponse
+            // One tracker per request: a failure is reported with whether the
+            // whole body had been sent (`TranscriptionUploadError`).
+            let tracker = UploadProgressTracker(bodyBytes: Self.fileSize(multipart.url))
             do {
-                (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url)
+                (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url, delegate: tracker)
             } catch {
-                guard attempt < maxAttempts, !Task.isCancelled, Self.isRetryable(error) else { throw error }
+                guard attempt < maxAttempts, !Task.isCancelled, Self.isRetryable(error) else {
+                    throw TranscriptionUploadError.wrap(error, tracker: tracker)
+                }
                 try await sleep(backoffDelay(afterAttempt: attempt))
                 attempt += 1
                 continue
@@ -130,6 +137,10 @@ public final class ElevenLabsTranscriptionClient: Sendable {
                 segments: decoded.segments
             )
         }
+    }
+
+    static func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
     }
 
     static func isRetryable(_ error: Error) -> Bool {

@@ -1,4 +1,5 @@
 import Foundation
+import MSRCore
 
 /// User-facing wording for a failed summary request (manual Summarize or
 /// auto-summarize), parallel to `TranscriptionErrorMessage`.
@@ -38,6 +39,9 @@ public enum SummaryErrorMessage {
     }
 
     private static func rejectionMessage(status: Int, providerMessage: String) -> String {
+        if TranscriptionFailureKind.isBillingProblem(status: status, body: providerMessage) {
+            return "The summary provider rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your OpenAI or DeepSeek account, then retry."
+        }
         switch status {
         case 401, 403:
             return "The summary provider rejected the API key (HTTP \(status)). Check or replace the OpenAI or DeepSeek key in Settings, then retry."

@@ -112,7 +112,6 @@ struct RecordingSidebar: View {
                 .disabled(!viewModel.canMutateRecordingLibrary)
                 .accessibilityIdentifier("msr.sidebar.import")
             iconButton("arrow.clockwise", label: "Refresh history") { Task { await viewModel.refreshLibrary() } }
-                .disabled(!viewModel.canSelectHistory)
                 .accessibilityIdentifier("msr.sidebar.refresh")
         }
         .foregroundStyle(Theme.textSecondary)
@@ -140,7 +139,6 @@ struct RecordingSidebar: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .focused(searchFocused)
-                    .disabled(!viewModel.canSelectHistory)
                     .accessibilityIdentifier("msr.sidebar.search")
                     .onChange(of: viewModel.recordingSearchQuery) { _, _ in viewModel.scheduleRecordingSearch() }
                     .onExitCommand {
@@ -222,8 +220,6 @@ struct RecordingSidebar: View {
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
             .accessibilityIdentifier("msr.sidebar.list")
-            .disabled(!viewModel.canSelectHistory)
-            .opacity(viewModel.canSelectHistory ? 1 : 0.6)
         }
     }
 
@@ -371,6 +367,30 @@ struct TranscriptionQueueBlock: View {
 
             if isExpanded {
                 VStack(spacing: 4) {
+                    if !viewModel.billingPausedProviders.isEmpty {
+                        Button {
+                            viewModel.resumeTranscriptionQueue()
+                        } label: {
+                            Label("Resume queue", systemImage: "play.circle")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help("Run the paused transcriptions again after fixing billing")
+                        .accessibilityIdentifier("msr.queue.resume")
+                    }
+                    if viewModel.hasFailedTranscriptions {
+                        Button {
+                            viewModel.requestRetryAllFailedTranscriptions()
+                        } label: {
+                            Label("Retry all failed", systemImage: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help("Queue every failed transcription again")
+                        .accessibilityIdentifier("msr.queue.retryAllFailed")
+                    }
                     ForEach(Array(viewModel.visibleTranscriptionJobs.prefix(4)), id: \.id) { job in
                         TranscriptionJobRow(
                             job: job,

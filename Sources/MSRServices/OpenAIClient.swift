@@ -44,7 +44,16 @@ public final class OpenAIClient {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(multipart.boundary)", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url)
+        // Network failures say whether the whole upload was sent (see
+        // `TranscriptionUploadError`); cancellation is thrown unchanged.
+        let tracker = UploadProgressTracker(bodyBytes: ElevenLabsTranscriptionClient.fileSize(multipart.url))
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url, delegate: tracker)
+        } catch {
+            throw TranscriptionUploadError.wrap(error, tracker: tracker)
+        }
         try MeetingTextPrompts.validate(response: response, data: data)
         let decoded = try JSONDecoder().decode(OpenAITranscriptionResponse.self, from: data)
         return TranscribeResponse(text: decoded.text, provider: .openAI, languageCode: nil)

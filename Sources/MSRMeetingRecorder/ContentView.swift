@@ -47,6 +47,20 @@ struct ContentView: View {
         } message: { _ in
             Text("The audio, transcript and summary files will be removed.")
         }
+        .confirmationDialog(
+            viewModel.retryAllFailedConfirmation.map { viewModel.retryAllFailedTitle($0) } ?? "",
+            isPresented: Binding(
+                get: { viewModel.retryAllFailedConfirmation != nil },
+                set: { if !$0 { viewModel.cancelRetryAllFailedTranscriptions() } }
+            ),
+            titleVisibility: .visible,
+            presenting: viewModel.retryAllFailedConfirmation
+        ) { _ in
+            Button("Retry All") { viewModel.confirmRetryAllFailedTranscriptions() }
+            Button("Cancel", role: .cancel) { viewModel.cancelRetryAllFailedTranscriptions() }
+        } message: { summary in
+            Text(verbatim: viewModel.retryAllFailedMessage(summary))
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusRecordingSearch)) { _ in
             recordingSearchFocused = true
         }
@@ -104,12 +118,50 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
+    /// Session and recovery notices first (one at a time), then library and
+    /// AI activity (`activityNotice`) stacked below, so a recovery or playback
+    /// note never hides "Recording saved".
     private var notices: some View {
+        VStack(spacing: 0) {
+            sessionNotices
+            if let billing = viewModel.billingNotice {
+                dismissibleNotice(billing, severity: .error) { viewModel.clearBillingNotice() }
+            }
+            if let notice = viewModel.activityNotice {
+                activityBanner(notice)
+            }
+        }
+    }
+
+    private func activityBanner(_ notice: ActivityNotice) -> some View {
+        NoticeBanner(message: notice.message, severity: notice.severity)
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    if notice.openRecordingID != nil {
+                        Button("Open") { viewModel.openActivityNoticeRecording() }
+                            .controlSize(.small)
+                            .accessibilityIdentifier("msr.notice.activity.open")
+                    }
+                    Button { viewModel.clearActivityNotice() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.trailing, Theme.gutter)
+            }
+    }
+
+    @ViewBuilder
+    private var sessionNotices: some View {
         if !viewModel.recoveryMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             NoticeBanner(message: viewModel.recoveryMessage, severity: viewModel.recoveryNoticeSeverity)
         } else if let errorMessage = viewModel.workflowErrorMessage {
-            NoticeBanner(message: errorMessage, severity: .error)
+            dismissibleNotice(errorMessage, severity: .error) { viewModel.acknowledgeSessionFailure() }
         } else if let notice = viewModel.autoTranscribeNotice {
             dismissibleNotice(notice, severity: .warning) { viewModel.clearAutoTranscribeNotice() }
         } else if viewModel.lastAutoTitleNotice != nil || viewModel.lastAutoSummaryNotice != nil {

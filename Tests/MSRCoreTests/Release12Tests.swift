@@ -805,7 +805,7 @@ struct Release12ReviewFixTests {
         func message(_ error: Error) -> String { SummaryErrorMessage.message(for: error) }
         #expect(message(ProviderError.providerRejected(401, "bad")).contains("rejected the API key (HTTP 401)"))
         #expect(message(ProviderError.providerRejected(403, "bad")).contains("HTTP 403"))
-        #expect(message(ProviderError.providerRejected(402, "")).contains("out of credits"))
+        #expect(message(ProviderError.providerRejected(402, "")).contains("billing problem"))
         #expect(message(ProviderError.providerRejected(413, "")).contains("too long"))
         #expect(message(ProviderError.providerRejected(429, "")).contains("rate limited"))
         #expect(message(ProviderError.providerRejected(503, "")).contains("outage (HTTP 503)"))

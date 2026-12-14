@@ -75,6 +75,11 @@ struct MSRMeetingRecorderApp: App {
                 }
                 .disabled(!viewModel.hasTranscript || !viewModel.canRunPrimaryAction)
 
+                Button("Retry All Failed Transcriptions…") {
+                    viewModel.requestRetryAllFailedTranscriptions()
+                }
+                .disabled(!viewModel.hasFailedTranscriptions)
+
                 Button("Summarize") {
                     Task { await viewModel.summarizeSelected() }
                 }

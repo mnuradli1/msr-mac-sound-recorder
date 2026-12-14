@@ -20,6 +20,8 @@
 #   MSR_SOAK_MAX_GROWTH_MB  allowed memory-footprint growth first → last cycle
 #                           (default 60; judged only with 3 or more cycles)
 #   MSR_SOAK_SKIP_BUILD     set to skip `swift build`
+#   MSR_SOAK_BROWSE=1       browse while recording: each cycle selects another
+#                           recording, plays it (muted) for 1 s and runs a search
 #
 # Exits with the scenario's status: non-zero if a cycle failed, temporary
 # files were left behind, the recording or file counts are off, or memory grew
@@ -39,7 +41,7 @@ while [[ $# -gt 0 ]]; do
     --minutes) minutes="${2:?--minutes needs a value}"; shift 2 ;;
     --minutes=*) minutes="${1#--minutes=}"; shift ;;
     --transcribe) transcribe=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done

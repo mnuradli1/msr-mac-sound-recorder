@@ -95,13 +95,20 @@ private struct GeneralSettingsTab: View {
                         ))
                         .labelsHidden()
                         .truncationMode(.middle)
+                        .disabled(!viewModel.canChangeCaptureConfiguration)
                         Button {
                             viewModel.chooseRecordingsFolder()
                         } label: {
                             Image(systemName: "folder")
                         }
+                        .disabled(!viewModel.canChangeCaptureConfiguration)
                         .help("Choose recordings folder")
                         .accessibilityLabel("Choose recordings folder")
+                    }
+                    if !viewModel.canChangeCaptureConfiguration {
+                        Text("The folder can be changed after the current recording is saved.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -118,6 +125,12 @@ private struct GeneralSettingsTab: View {
                     ForEach(viewModel.microphoneDevices) { device in
                         Text(device.isDefault ? "\(device.name) (Default)" : device.name).tag(device.id)
                     }
+                }
+                .disabled(!viewModel.canChangeCaptureConfiguration)
+                if !viewModel.canChangeCaptureConfiguration {
+                    Text("Locked while recording: a different microphone applies to the next recording.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 LabeledContent("System audio") {
                     Text("All Mac system audio via ScreenCaptureKit")

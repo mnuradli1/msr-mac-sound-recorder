@@ -1,20 +1,38 @@
 import Foundation
 
 public enum RecordingInteractionPolicy {
+    /// Browsing the library (selection, search, sort, tabs, reading and
+    /// editing notes) is always allowed, including during a recording
+    /// session (1.4B): meetings last hours and the app must stay usable.
     public static func canSelectHistory(during state: RecordingWorkflowState) -> Bool {
-        !state.isBusy && !state.isRecording && !state.isPaused
+        true
     }
 
+    /// Recovery would treat the active session's capture files as orphans, so
+    /// it never runs while a session is starting, running, paused or saving.
     public static func canRecoverInterruptedRecordings(during state: RecordingWorkflowState) -> Bool {
         !state.isBusy && !state.isRecording && !state.isPaused
     }
 
+    /// Rename, delete and import of other recordings, transcription and
+    /// summaries are allowed during a session; only a recovery pass (which
+    /// publishes recordings itself) holds them back.
     public static func canMutateRecordingLibrary(during state: RecordingWorkflowState) -> Bool {
-        canSelectHistory(during: state)
+        !state.isRecovering
     }
 
+    /// Playback is allowed during a session: system-audio capture excludes
+    /// this app's own audio (`excludesCurrentProcessAudio`); the microphone
+    /// can still hear the speakers, which the app points out once.
     public static func canPlayBack(during state: RecordingWorkflowState) -> Bool {
-        !state.isBusy && !state.isRecording && !state.isPaused
+        true
+    }
+
+    /// The capture configuration (source picker, recordings folder,
+    /// microphone device) is fixed from the start of a session until it is
+    /// saved; a change applies to the next recording.
+    public static func canChangeCaptureConfiguration(during state: RecordingWorkflowState) -> Bool {
+        state.lockedSource == nil && !state.isBusy
     }
 
     public static func shouldApplyAsyncResult(targetID: UUID, selectedID: UUID?) -> Bool {

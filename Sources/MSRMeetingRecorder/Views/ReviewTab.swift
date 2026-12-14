@@ -60,6 +60,7 @@ struct ReviewTab: View {
             .opacity(viewModel.canPlaySelectedRecording ? 1 : 0.4)
             .help(LocalizedStringKey(playback.isPlaying ? "Pause (⌥Space)" : "Play (⌥Space)"))
             .accessibilityLabel(LocalizedStringKey(playback.isPlaying ? "Pause" : "Play"))
+            .accessibilityIdentifier("msr.review.play")
 
             skipButton(seconds: -15, symbol: "gobackward.15", label: "Back 15 seconds")
             skipButton(seconds: 15, symbol: "goforward.15", label: "Forward 15 seconds")

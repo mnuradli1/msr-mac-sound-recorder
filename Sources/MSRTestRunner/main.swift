@@ -887,18 +887,30 @@ private func testRecordingWorkflowStateSupportsSleepPauseRecovery() throws {
 }
 
 private func testRecordingInteractionPolicyProtectsPausedBusyAndTargetedWork() throws {
+    // 1.4B: the library stays usable during a session; only the capture
+    // configuration and recovery are locked, and AI results still apply to
+    // the recording they were made for.
     let paused = RecordingWorkflowState.paused(source: .micAndSystem, reason: .systemSleep)
     let recording = RecordingWorkflowState.recording(source: .micAndSystem)
-    let transcribing = RecordingWorkflowState.transcribing
+    let starting = RecordingWorkflowState.starting(source: .microphone)
+    let finalizing = RecordingWorkflowState.finalizing(source: .microphone)
+    let recovering = RecordingWorkflowState.recovering
     let saved = RecordingWorkflowState.saved
     let targetID = UUID()
     let otherID = UUID()
 
-    try expect(!RecordingInteractionPolicy.canSelectHistory(during: paused), "paused sessions should keep Resume/Save controls visible")
-    try expect(!RecordingInteractionPolicy.canRecoverInterruptedRecordings(during: paused), "paused live segments should not be recovered as orphans")
-    try expect(!RecordingInteractionPolicy.canPlayBack(during: recording), "playback should be disabled while recording")
-    try expect(!RecordingInteractionPolicy.canPlayBack(during: transcribing), "playback should be disabled while AI work is busy")
-    try expect(RecordingInteractionPolicy.canPlayBack(during: saved), "playback should be available for saved recordings")
+    for state in [recording, paused, starting, finalizing, saved, RecordingWorkflowState.ready] {
+        try expect(RecordingInteractionPolicy.canSelectHistory(during: state), "browsing should be allowed during \(state)")
+        try expect(RecordingInteractionPolicy.canMutateRecordingLibrary(during: state), "rename/delete/import of other recordings should be allowed during \(state)")
+        try expect(RecordingInteractionPolicy.canPlayBack(during: state), "playback should be allowed during \(state)")
+    }
+    for state in [recording, paused, starting, finalizing] {
+        try expect(!RecordingInteractionPolicy.canRecoverInterruptedRecordings(during: state), "recovery would treat the live session's files as orphans (\(state))")
+        try expect(!RecordingInteractionPolicy.canChangeCaptureConfiguration(during: state), "source, folder and microphone stay fixed during \(state)")
+    }
+    try expect(!RecordingInteractionPolicy.canMutateRecordingLibrary(during: recovering), "library mutations wait for a recovery pass")
+    try expect(RecordingInteractionPolicy.canRecoverInterruptedRecordings(during: saved), "recovery should run when no session is active")
+    try expect(RecordingInteractionPolicy.canChangeCaptureConfiguration(during: saved), "capture settings should be editable between sessions")
     try expect(
         RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: targetID, selectedID: targetID),
         "AI results should apply to the visible recording only when the target is still selected"

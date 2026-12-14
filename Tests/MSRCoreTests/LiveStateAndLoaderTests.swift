@@ -94,7 +94,9 @@ struct LiveStateAndLoaderTests {
         await model.importRecordings(from: [first, second])
         #expect(model.recordings.count == 2)
         #expect(model.selectedRecording?.displayName == second.deletingPathExtension().lastPathComponent)
-        #expect(model.workflowState == .saved)
+        // An import is a library outcome: it never writes the session state (1.4B).
+        #expect(model.workflowState == .ready)
+        #expect(model.statusMessage.hasPrefix("Imported"))
         #expect(model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: fixture.folder))
     }
 
@@ -125,13 +127,18 @@ struct LiveStateAndLoaderTests {
     @Test func anIdleOnlyLoadSupersedingARequiredOneStillAppliesWhileBusy() async throws {
         let fixture = try ModelFixture()
         _ = try fixture.addRecording(name: "First")
-        let model = fixture.makeModel()
+        // Busy = a session transition: a start held at the recorder (`.starting`).
+        let startGate = AsyncStartGate()
+        let model = fixture.makeModel(recorder: StartGatedRecorder(base: FileReplayRecorder(clipURL: ModelFixture.clip), gate: startGate))
+        model.selectedSource = .microphone
         await model.refreshLibrary()
         let gate = Gate()
         let required = Task { await model.refreshLibrary(beforeLoad: { gate.enterAndWait() }) }
         while !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
         _ = try fixture.addRecording(name: "Second")
-        model.workflowState = .transcribing
+        let starting = Task { await model.startRecording() }
+        await startGate.waitUntilEntered()
+        #expect(model.workflowState.isBusy)
         // A folder-watcher style refresh supersedes the required load.
         let idle = Task { await model.refreshLibrary(onlyWhenIdle: true) }
         try await Task.sleep(for: .milliseconds(50))
@@ -139,7 +146,10 @@ struct LiveStateAndLoaderTests {
         await required.value
         #expect(model.recordings.count == 2, "the superseded caller returned without a newer library")
         await idle.value
-        model.workflowState = .ready
+        await startGate.release()
+        await starting.value
+        await model.stopRecording()
+        #expect(model.recordings.count == 3)
     }
 
     @Test func anOutsideTranscriptEditIsNotHiddenByAnOwnSummaryWrite() throws {
@@ -205,6 +215,59 @@ struct LiveStateAndLoaderTests {
     }
 }
 
+/// Holds `start` until released (an async barrier, no thread blocked).
+private actor AsyncStartGate {
+    private var entered = false
+    private var released = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func enterAndWait() async {
+        entered = true
+        for waiter in entryWaiters { waiter.resume() }
+        entryWaiters.removeAll()
+        if !released { await withCheckedContinuation { releaseWaiters.append($0) } }
+    }
+
+    func waitUntilEntered() async {
+        if !entered { await withCheckedContinuation { entryWaiters.append($0) } }
+    }
+
+    func release() {
+        released = true
+        for waiter in releaseWaiters { waiter.resume() }
+        releaseWaiters.removeAll()
+    }
+}
+
+/// A replay recorder whose first `start` waits for `gate`.
+private final class StartGatedRecorder: AudioRecording, @unchecked Sendable {
+    let base: FileReplayRecorder
+    let gate: AsyncStartGate
+    init(base: FileReplayRecorder, gate: AsyncStartGate) {
+        self.base = base
+        self.gate = gate
+    }
+    var onLevelUpdate: (@Sendable (Float) -> Void)? {
+        get { base.onLevelUpdate }
+        set { base.onLevelUpdate = newValue }
+    }
+    var onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)? {
+        get { base.onSourceLevelUpdate }
+        set { base.onSourceLevelUpdate = newValue }
+    }
+    var onCaptureFailure: (@Sendable (Error) -> Void)? {
+        get { base.onCaptureFailure }
+        set { base.onCaptureFailure = newValue }
+    }
+    var isRecording: Bool { base.isRecording }
+    func start(source: AudioSource, outputURL: URL) async throws {
+        await gate.enterAndWait()
+        try await base.start(source: source, outputURL: outputURL)
+    }
+    func stop() async throws { try await base.stop() }
+}
+
 /// A one-shot barrier the loader's `beforeLoad` hook blocks on.
 private final class Gate: @unchecked Sendable {
     private let lock = NSLock()
@@ -239,6 +302,12 @@ private final class ModelFixture {
 
     func makeModel() -> AppViewModel {
         let model = AppViewModel(recorder: FileReplayRecorder(clipURL: Self.clip), recordingsFolderOverride: folder)
+        model.settingsPersistenceSuspended = true
+        return model
+    }
+
+    func makeModel(recorder: AudioRecording) -> AppViewModel {
+        let model = AppViewModel(recorder: recorder, recordingsFolderOverride: folder)
         model.settingsPersistenceSuspended = true
         return model
     }

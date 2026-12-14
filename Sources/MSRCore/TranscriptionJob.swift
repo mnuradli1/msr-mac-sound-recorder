@@ -51,6 +51,17 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
     /// captured when the job was queued; `nil` lets the provider auto-detect.
     /// Jobs saved before this field existed decode as `nil`.
     public var languageCode: String?
+    /// Automatic retries made after retry-safe network failures (1.4B). Jobs
+    /// saved before this field existed decode as `0`.
+    public var automaticRetryCount: Int
+    /// When a job waiting for an automatic retry may run again; `nil` means
+    /// "now" for queued jobs. Only set by the 1.4B queue for failures it
+    /// classified as retry-safe, so older failed jobs are never retried.
+    public var nextAttemptAt: Date?
+    /// `TranscriptionFailureKind.rawValue` of the last failure, when known.
+    public var lastFailureKind: String?
+    /// Size of the audio actually uploaded (after compression or trimming).
+    public var preparedBytes: Int64?
 
     public init(
         id: UUID = UUID(),
@@ -76,7 +87,11 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         origin: TranscriptionJobOrigin = .manual,
         autoTitleRequested: Bool = false,
         autoSummarizeRequested: Bool = false,
-        languageCode: String? = nil
+        languageCode: String? = nil,
+        automaticRetryCount: Int = 0,
+        nextAttemptAt: Date? = nil,
+        lastFailureKind: String? = nil,
+        preparedBytes: Int64? = nil
     ) {
         self.id = id
         self.recordingID = recordingID
@@ -102,6 +117,10 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         self.autoTitleRequested = autoTitleRequested
         self.autoSummarizeRequested = autoSummarizeRequested
         self.languageCode = languageCode
+        self.automaticRetryCount = automaticRetryCount
+        self.nextAttemptAt = nextAttemptAt
+        self.lastFailureKind = lastFailureKind
+        self.preparedBytes = preparedBytes
     }
 
     enum CodingKeys: String, CodingKey {
@@ -129,6 +148,10 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         case autoTitleRequested
         case autoSummarizeRequested
         case languageCode
+        case automaticRetryCount
+        case nextAttemptAt
+        case lastFailureKind
+        case preparedBytes
     }
 
     public init(from decoder: Decoder) throws {
@@ -157,6 +180,10 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         autoTitleRequested = try container.decodeIfPresent(Bool.self, forKey: .autoTitleRequested) ?? false
         autoSummarizeRequested = try container.decodeIfPresent(Bool.self, forKey: .autoSummarizeRequested) ?? false
         languageCode = try container.decodeIfPresent(String.self, forKey: .languageCode)
+        automaticRetryCount = try container.decodeIfPresent(Int.self, forKey: .automaticRetryCount) ?? 0
+        nextAttemptAt = try container.decodeIfPresent(Date.self, forKey: .nextAttemptAt)
+        lastFailureKind = try container.decodeIfPresent(String.self, forKey: .lastFailureKind)
+        preparedBytes = try container.decodeIfPresent(Int64.self, forKey: .preparedBytes)
     }
 
     public static func start(
@@ -224,6 +251,8 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         usedUncompressedAudioFallback = false
         audioPreparationWarning = nil
         errorMessage = nil
+        nextAttemptAt = nil
+        preparedBytes = nil
     }
 
     public mutating func markPublishing(
@@ -240,7 +269,7 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         errorMessage = nil
     }
 
-    public mutating func markFailed(_ message: String, at date: Date = Date()) {
+    public mutating func markFailed(_ message: String, failureKind: String? = nil, at date: Date = Date()) {
         status = .failed
         updatedAt = date
         completedAt = nil
@@ -248,6 +277,28 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         transcriptContentSHA256 = nil
         publicationStartedAt = nil
         errorMessage = message
+        nextAttemptAt = nil
+        if let failureKind { lastFailureKind = failureKind }
+    }
+
+    /// A retry-safe failure (the upload never completed): the job goes back
+    /// to `.queued` and may run again at `retryAt` (`TranscriptionRetryPolicy`).
+    public mutating func markWaitingForAutomaticRetry(
+        _ message: String,
+        failureKind: String,
+        retryAt: Date,
+        at date: Date = Date()
+    ) {
+        status = .queued
+        updatedAt = date
+        completedAt = nil
+        transcriptFileName = nil
+        transcriptContentSHA256 = nil
+        publicationStartedAt = nil
+        errorMessage = message
+        automaticRetryCount += 1
+        nextAttemptAt = retryAt
+        lastFailureKind = failureKind
     }
 
     public mutating func markCompleted(transcriptFileName: String, at date: Date = Date()) {
@@ -256,6 +307,7 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         completedAt = date
         self.transcriptFileName = transcriptFileName
         errorMessage = nil
+        nextAttemptAt = nil
     }
 
     public mutating func markInterruptedIfRunning(at date: Date = Date()) {
@@ -276,6 +328,7 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         transcriptContentSHA256 = nil
         publicationStartedAt = nil
         errorMessage = "Transcription was cancelled."
+        nextAttemptAt = nil
     }
 }
 
