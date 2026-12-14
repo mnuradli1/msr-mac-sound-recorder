@@ -56,6 +56,19 @@ extension UIWalkthrough {
                   "the transcript on disk did not change after Replace All (autosave)")
         let speakerLines = TranscriptMatcher.speakerLabelLineRanges(in: replacedText).count
 
+        // Undo in the editor (what ⌘Z does) takes the whole Replace All back in one step.
+        let editor = try require(TranscriptEditorLocator.editor(holding: replacedText), "no transcript editor holding the replaced text")
+        let undoManager = try require(editor.undoManager, "the transcript editor has no undo manager")
+        try check(undoManager.canUndo, "nothing to undo in the transcript editor after Replace All")
+        let undoName = undoManager.undoMenuItemTitle
+        undoManager.undo()
+        try check(await ax.waitUntil(timeout: 2) { self.viewModel.transcriptText == original },
+                  "editor undo ('\(undoName)') did not restore the transcript in one step")
+        try check(await ax.waitUntil(timeout: 4) { (try? String(contentsOf: recording.transcriptURL, encoding: .utf8)) == onDisk },
+                  "the transcript on disk was not restored after the editor undo")
+        try await replaceAll(term: term, with: marker, expected: expected, in: window)
+        try check(await ax.waitUntil(timeout: 2) { self.viewModel.transcriptText == replacedText }, "second Replace All differs from the first")
+
         // Replace back, restoring the fixture text on disk.
         try await replaceAll(term: marker, with: term, expected: expected, in: window)
         try check(await ax.waitUntil(timeout: 2) { self.viewModel.transcriptText == original }, "transcriptText not restored")
@@ -67,6 +80,7 @@ extension UIWalkthrough {
         try check(await ax.waitForAbsence(AXDriver.Query(identifier: "msr.notes.find.field"), timeout: 2), "find bar still open")
         return "find '\(term)' via \(typed.prefix(8)) → '\(first)', Find Next → '\(second)'; "
             + "Replace All (\(expected)) → '\(marker)' in transcriptText and on disk, \(speakerLines) speaker lines kept; "
+            + "editor '\(undoName)' restored it in one step (disk too); "
             + "replaced back byte-identical; Close Find Bar. ⌘F/⌘G items: \(shortcuts)"
     }
 

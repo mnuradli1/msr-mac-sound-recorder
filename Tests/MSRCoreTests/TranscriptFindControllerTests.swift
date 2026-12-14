@@ -103,6 +103,27 @@ struct TranscriptFindControllerTests {
         #expect(await waitUntil { (try? String(contentsOf: recording.transcriptURL, encoding: .utf8)) == Self.transcript })
     }
 
+    @Test func singleReplaceMovesPastAReplacementThatStillMatches() async throws {
+        let (model, _) = try await makeModel()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let find = model.transcriptFind
+        find.open(.replace)
+        find.isEditMode = true
+        find.findText = "rapat"
+        find.replaceText = "RAPAT"
+        #expect(await waitUntil { find.editRanges.count == 3 })
+        find.replaceCurrent()
+        #expect(await waitUntil { model.transcriptText.hasPrefix("[00:00] Adli:\nRAPAT dimulai. Agenda rapat") && find.currentIndex == 1 })
+        find.replaceCurrent()
+        #expect(await waitUntil { model.transcriptText.contains("Agenda RAPAT hari") && find.currentIndex == 2 })
+        // The third match is already "RAPAT": the text stays, the index still moves on (wraps).
+        let before = model.transcriptText
+        find.replaceCurrent()
+        #expect(await waitUntil { find.currentIndex == 0 && !find.isReplacing })
+        #expect(model.transcriptText == before)
+        #expect(find.editRanges.count == 3)
+    }
+
     @Test func replaceAllIsDroppedWhenTheTextChangedMeanwhile() async throws {
         let (model, _) = try await makeModel()
         defer { try? FileManager.default.removeItem(at: folder) }

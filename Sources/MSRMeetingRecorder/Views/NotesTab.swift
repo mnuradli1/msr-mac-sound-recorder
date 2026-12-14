@@ -228,11 +228,20 @@ struct TranscriptReaderView: View {
         ScrollViewReader { proxy in
             reader
                 .onChange(of: highlights?.scrollRequest) { _, request in
-                    guard let request, segments.indices.contains(request.segment) else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(segments[request.segment].id, anchor: .center)
-                    }
+                    scroll(to: request, with: proxy, animated: true)
                 }
+                // A match chosen while another tab or Edit mode was showing.
+                .onAppear { scroll(to: highlights?.scrollRequest, with: proxy, animated: false) }
+        }
+    }
+
+    private func scroll(to request: TranscriptFindController.ScrollRequest?, with proxy: ScrollViewProxy, animated: Bool) {
+        guard let request, segments.indices.contains(request.segment) else { return }
+        let id = segments[request.segment].id
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
         }
     }
 

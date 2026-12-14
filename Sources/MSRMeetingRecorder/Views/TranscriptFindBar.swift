@@ -154,7 +154,7 @@ struct TranscriptFindBar: View {
                     Button("Rename speaker instead") { find.renameSpeakerInstead() }
                         .controlSize(.small)
                         .fixedSize()
-                        .disabled(!viewModel.canRenameSpeakers)
+                        .disabled(!viewModel.canRenameSpeakers || find.replaceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help(Text("Rename the speaker \(label) everywhere, like clicking its name in Read mode"))
                         .accessibilityIdentifier("msr.notes.find.renameSpeaker")
                 }

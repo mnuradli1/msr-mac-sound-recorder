@@ -57,17 +57,26 @@ final class TranscriptFindController: ObservableObject {
     private var computeTask: Task<Void, Never>?
     private var lastKey: Key?
     private var scrollSerial = 0
+    /// After a single Replace: the current match moves to the first one at or
+    /// after this UTF-8 offset (past the inserted text).
+    private var pendingEditOffset: Int?
 
+    /// Everything the matches depend on. Read-mode segments are derived from
+    /// `saved` and `text` (`TranscriptParser.readableTranscript`, deterministic)
+    /// off the main actor, so segment indices agree with `readModeSegments`.
     private struct Key: Equatable {
         let recordingID: UUID?
         let pattern: TranscriptPattern?
-        let segments: [String]
+        let saved: [TranscriptSegment]
         let text: String
     }
 
     private struct Result: Sendable {
         let readMatches: [TranscriptMatch]
         let editRanges: [Range<Int>]
+        let speakerLabel: String?
+
+        static let empty = Result(readMatches: [], editRanges: [], speakerLabel: nil)
     }
 
     init(owner: AppViewModel) {
@@ -156,6 +165,8 @@ final class TranscriptFindController: ObservableObject {
         let count = matchCount
         guard count > 0 else { return }
         currentIndex = ((min(currentIndex, count - 1) + step) % count + count) % count
+        // ⌘G from another tab shows the match.
+        if let owner, owner.selectedDetailTab != .notes { owner.selectedDetailTab = .notes }
         reveal()
     }
 
@@ -194,7 +205,10 @@ final class TranscriptFindController: ObservableObject {
         let term = findText
         let replacement = replaceText
         let options = options
-        run { text in
+        // Continue after the inserted text, so a replacement that still
+        // matches ("adli" → "Adli") is not replaced again on the next click.
+        let next = editRanges[index].lowerBound + replacement.utf8.count
+        run(nextEditOffset: next) { text in
             TranscriptMatcher.replacing(matchAt: index, in: text, term: term, with: replacement, options: options)
         }
     }
@@ -205,7 +219,7 @@ final class TranscriptFindController: ObservableObject {
         let term = findText
         let replacement = replaceText
         let options = options
-        run { text in
+        run(nextEditOffset: nil) { text in
             TranscriptMatcher.replacingAll(in: text, term: term, with: replacement, options: options)
         }
     }
@@ -226,7 +240,10 @@ final class TranscriptFindController: ObservableObject {
         owner.renameSpeaker(label: label, to: replaceText.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func run(_ transform: @escaping @Sendable (String) -> TranscriptReplaceResult?) {
+    /// Replaces off the main actor, then applies the result once through the
+    /// transcript autosave path, if the text did not change meanwhile. When
+    /// the transcript editor is on screen, ⌘Z there undoes it (one step).
+    private func run(nextEditOffset: Int?, _ transform: @escaping @Sendable (String) -> TranscriptReplaceResult?) {
         guard let owner, let recordingID = owner.selectedRecording?.id else { return }
         let snapshot = owner.transcriptText
         isReplacing = true
@@ -244,8 +261,22 @@ final class TranscriptFindController: ObservableObject {
                 return
             }
             self.lastReplace = ReplaceRecord(recordingID: recordingID, previousText: snapshot, resultText: result.text, count: result.count)
+            let editor = TranscriptEditorLocator.editor(holding: snapshot)
             owner.transcriptText = result.text
             owner.scheduleTranscriptAutosave()
+            if let undoManager = editor?.undoManager {
+                undoManager.registerUndo(withTarget: self) { target in
+                    MainActor.assumeIsolated { target.undoReplace() }
+                }
+                undoManager.setActionName(owner.L("Replace"))
+            }
+            if let nextEditOffset, result.text == snapshot {
+                // Same text ("RAPAT" → "RAPAT"): no recompute, move on directly.
+                self.currentIndex = self.editRanges.firstIndex { $0.lowerBound >= nextEditOffset } ?? 0
+                self.reveal()
+            } else {
+                self.pendingEditOffset = nextEditOffset
+            }
             owner.statusMessage = result.count == 1
                 ? owner.L("Replaced 1 match")
                 : owner.L("Replaced %@ matches", "\(result.count)")
@@ -256,44 +287,49 @@ final class TranscriptFindController: ObservableObject {
     // MARK: Matching
 
     /// Recomputes the matches when an input changed (debounced trigger).
+    /// Nothing is parsed or published on the main actor while no search or
+    /// find is active.
     func recompute() {
         guard let owner else { return }
         let pattern = owner.selectedRecording == nil ? nil : activePattern
-        let segments = owner.readModeSegments
+        guard let pattern else {
+            computeTask?.cancel()
+            if lastKey?.pattern != nil || lastKey == nil {
+                lastKey = Key(recordingID: nil, pattern: nil, saved: [], text: "")
+                apply(.empty, resetIndex: true)
+            }
+            return
+        }
         let key = Key(
             recordingID: owner.selectedRecording?.id,
             pattern: pattern,
-            segments: segments.map(\.text),
+            saved: owner.transcriptSegments,
             text: owner.transcriptText
         )
         guard key != lastKey else { return }
         let patternChanged = key.pattern != lastKey?.pattern || key.recordingID != lastKey?.recordingID
         lastKey = key
         computeTask?.cancel()
-
-        let label = trimmedFind
-        matchingSpeakerLabel = barMode != nil && !label.isEmpty && segments.contains { $0.speaker == label } ? label : nil
-
-        guard let pattern else {
-            apply(Result(readMatches: [], editRanges: []), resetIndex: true)
-            return
-        }
         computeTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Self.compute(pattern: pattern, segments: key.segments, text: key.text)
+                Self.compute(pattern: pattern, saved: key.saved, text: key.text)
             }.value
             guard !Task.isCancelled, let self, self.lastKey == key else { return }
             self.apply(result, resetIndex: patternChanged)
         }
     }
 
-    nonisolated private static func compute(pattern: TranscriptPattern, segments: [String], text: String) -> Result {
-        let read = TranscriptMatcher.matches(in: segments, pattern: pattern)
+    nonisolated private static func compute(pattern: TranscriptPattern, saved: [TranscriptSegment], text: String) -> Result {
+        let segments = TranscriptParser.readableTranscript(saved: saved, transcript: text).segments
+        let read = TranscriptMatcher.matches(in: segments.map(\.text), pattern: pattern)
         var edit: [Range<Int>] = []
+        var speakerLabel: String?
         if case let .find(term, options) = pattern {
             edit = TranscriptMatcher.editableRanges(in: text, term: term, options: options)
+            let label = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            if segments.contains(where: { $0.speaker == label }) { speakerLabel = label }
         }
-        return Result(readMatches: read, editRanges: edit)
+        return Result(readMatches: read, editRanges: edit, speakerLabel: speakerLabel)
     }
 
     private func apply(_ result: Result, resetIndex: Bool) {
@@ -304,7 +340,13 @@ final class TranscriptFindController: ObservableObject {
         }
         readMatchesBySegment = bySegment
         editRanges = result.editRanges
-        if resetIndex {
+        if matchingSpeakerLabel != result.speakerLabel { matchingSpeakerLabel = result.speakerLabel }
+        if let offset = pendingEditOffset, !resetIndex {
+            pendingEditOffset = nil
+            currentIndex = editRanges.firstIndex { $0.lowerBound >= offset } ?? 0
+            if isEditMode { DispatchQueue.main.async { [weak self] in self?.reveal() } }
+        } else if resetIndex {
+            pendingEditOffset = nil
             currentIndex = 0
             if hasMatches, !isEditMode { reveal() }
         } else if currentIndex >= max(1, matchCount) {
@@ -317,12 +359,15 @@ final class TranscriptFindController: ObservableObject {
 /// the transcript text) to select and show a match in Edit mode.
 @MainActor
 enum TranscriptEditorLocator {
+    /// The editable text view showing exactly `text`, if one is on screen.
+    static func editor(holding text: String) -> NSTextView? {
+        guard let root = MainWindowLocator.existing()?.contentView else { return nil }
+        return find(in: root, text: text)
+    }
+
     static func select(_ range: Range<Int>, in text: String) {
         let utf8 = text.utf8
-        guard range.upperBound <= utf8.count,
-              let window = MainWindowLocator.existing(),
-              let root = window.contentView,
-              let textView = find(in: root, text: text) else { return }
+        guard range.upperBound <= utf8.count, let textView = editor(holding: text) else { return }
         let lower = utf8.index(utf8.startIndex, offsetBy: range.lowerBound)
         let upper = utf8.index(utf8.startIndex, offsetBy: range.upperBound)
         let selection = NSRange(lower..<upper, in: text)
