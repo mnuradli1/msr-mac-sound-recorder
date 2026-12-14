@@ -1,4 +1,14 @@
 import Foundation
+import os
+
+/// Library diagnostics (journal replay, metadata recovery); never user content beyond file names.
+enum LibraryLog {
+    private static let logger = Logger(subsystem: "app.msr.MSRMeetingRecorder", category: "library")
+
+    static func log(_ message: String) {
+        logger.notice("\(message, privacy: .public)")
+    }
+}
 
 public enum RecordingLibraryError: Error, LocalizedError, Equatable {
     case audioMissing(String)
@@ -190,7 +200,7 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
     public func loadRecordings() throws -> [RecordingItem] {
         LibraryIO.begin(); defer { LibraryIO.end() }
         try ensureFolderExists()
-        try resumePendingOperations()
+        resumePendingOperations()
         // Taken before the listing: a change landing during the load leaves
         // the index stale, so the next check reloads.
         let folderStamp = FileStamp(path: folderURL.path)
@@ -938,7 +948,8 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             // do not fall back to an older backup that could silently downgrade data.
             return nil
         }
-        guard let metadata = primary.flatMap({ isSupported($0) ? $0 : nil }) ?? DurableFile.readRecoveringBackup(
+        let validPrimary = primary.flatMap { isSupported($0) ? $0 : nil }
+        guard let metadata = validPrimary ?? DurableFile.readRecoveringBackup(
             RecordingMetadata.self,
             from: metadataURL,
             decoder: decoder,
@@ -946,12 +957,34 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             fileManager: fileManager
         ) else { return nil }
         let item = RecordingItem(metadata: metadata, folderURL: folderURL)
+        guard item.metadataURL.standardizedFileURL == metadataURL.standardizedFileURL,
+              StoragePath.isContained(item.audioURL, in: folderURL) else { return nil }
         // A missing audio file drops the item, unless its audio was removed
         // on purpose ("Delete Audio, Keep Notes"): only then is it optional.
-        guard item.metadataURL.standardizedFileURL == metadataURL.standardizedFileURL,
-              StoragePath.isContained(item.audioURL, in: folderURL),
-              !item.hasAudio || fileManager.fileExists(atPath: item.audioURL.path) else { return nil }
-        return item
+        if !item.hasAudio || fileManager.fileExists(atPath: item.audioURL.path) { return item }
+        guard validPrimary == nil else { return nil }
+        return recoverAudioRemovalLostWithMetadata(item)
+    }
+
+    /// The flagged metadata was unreadable and `.bak` (written before the
+    /// audio removal) was restored in its place: the audio is gone but the
+    /// restored metadata says it exists. With a transcript on disk (an audio
+    /// removal requires one) the recording is kept as audio-less, notes
+    /// intact, by writing `audioRemovedAt` again; without one it stays hidden
+    /// as before (files untouched).
+    private func recoverAudioRemovalLostWithMetadata(_ item: RecordingItem) -> RecordingItem? {
+        let transcript = (try? String(contentsOf: item.transcriptURL, encoding: .utf8)) ?? ""
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var metadata = item.metadata
+        metadata.audioRemovedAt = metadata.updatedAt
+        do {
+            try write(metadata: metadata, to: item.metadataURL)
+        } catch {
+            LibraryLog.log("could not re-flag audio removal for \(item.metadataURL.lastPathComponent): \(error.localizedDescription)")
+            return nil
+        }
+        LibraryLog.log("restored metadata backup lacked audioRemovedAt; listed \(item.metadataURL.lastPathComponent) without audio")
+        return RecordingItem(metadata: metadata, folderURL: folderURL)
     }
 
     private func ensureImmutableStorage(_ snapshot: RecordingItem) throws -> RecordingItem {
@@ -1000,36 +1033,63 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
         return migrated
     }
 
-    private func resumePendingOperations() throws {
-        let urls = try fileManager.contentsOfDirectory(at: folderURL, includingPropertiesForKeys: nil)
+    /// Replays interrupted journals. Each journal is replayed on its own: a
+    /// failing one is logged and left for the next load, never thrown out of
+    /// `loadRecordings()` (which would make the whole library look empty).
+    private func resumePendingOperations() {
+        let urls: [URL]
+        do {
+            urls = try fileManager.contentsOfDirectory(at: folderURL, includingPropertiesForKeys: nil)
+        } catch {
+            LibraryLog.log("journal replay: folder listing failed: \(error.localizedDescription)")
+            return
+        }
         for url in urls where url.lastPathComponent.hasPrefix(".delete-") && url.pathExtension == "json" {
-            if let operation = DurableFile.readRecoveringBackup(DeleteJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) {
-                try completeDelete(operation, journalURL: url)
+            replayJournal(at: url) {
+                if let operation = DurableFile.readRecoveringBackup(DeleteJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) {
+                    try completeDelete(operation, journalURL: url, isReplay: true)
+                }
             }
         }
         for url in urls where url.lastPathComponent.hasPrefix(".migrate-") && url.pathExtension == "json" {
-            if let operation = DurableFile.readRecoveringBackup(MigrationJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) {
-                try completeMigration(operation, journalURL: url)
+            replayJournal(at: url) {
+                if let operation = DurableFile.readRecoveringBackup(MigrationJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) {
+                    try completeMigration(operation, journalURL: url)
+                }
             }
         }
         for url in urls where url.lastPathComponent.hasPrefix(".publish-") && url.pathExtension == "json" {
-            guard let operation = DurableFile.readRecoveringBackup(PublicationJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) else { continue }
-            let item = RecordingItem(metadata: operation.metadata, folderURL: folderURL)
-            guard StoragePath.isContained(item.audioURL, in: folderURL) else { continue }
-            if !fileManager.fileExists(atPath: item.audioURL.path),
-               let sourcePath = operation.sourcePath,
-               fileManager.fileExists(atPath: sourcePath) {
-                try fileManager.moveItem(at: URL(fileURLWithPath: sourcePath), to: item.audioURL)
+            replayJournal(at: url) {
+                try resumePublication(at: url)
             }
-            if fileManager.fileExists(atPath: item.audioURL.path) {
-                try write(metadata: operation.metadata, to: item.metadataURL)
-                try? fileManager.removeItem(at: url)
-            } else if operation.sourcePath == nil {
-                // An interrupted import copies rather than moves its source. If no
-                // destination exists there is nothing safe to resume; keep the
-                // external source untouched and discard only the empty journal.
-                try? fileManager.removeItem(at: url)
-            }
+        }
+    }
+
+    private func replayJournal(at url: URL, _ body: () throws -> Void) {
+        do {
+            try body()
+        } catch {
+            LibraryLog.log("journal replay skipped for \(url.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    private func resumePublication(at url: URL) throws {
+        guard let operation = DurableFile.readRecoveringBackup(PublicationJournal.self, from: url, decoder: Self.makeDecoder(), fileManager: fileManager) else { return }
+        let item = RecordingItem(metadata: operation.metadata, folderURL: folderURL)
+        guard StoragePath.isContained(item.audioURL, in: folderURL) else { return }
+        if !fileManager.fileExists(atPath: item.audioURL.path),
+           let sourcePath = operation.sourcePath,
+           fileManager.fileExists(atPath: sourcePath) {
+            try fileManager.moveItem(at: URL(fileURLWithPath: sourcePath), to: item.audioURL)
+        }
+        if fileManager.fileExists(atPath: item.audioURL.path) {
+            try write(metadata: operation.metadata, to: item.metadataURL)
+            try? fileManager.removeItem(at: url)
+        } else if operation.sourcePath == nil {
+            // An interrupted import copies rather than moves its source. If no
+            // destination exists there is nothing safe to resume; keep the
+            // external source untouched and discard only the empty journal.
+            try? fileManager.removeItem(at: url)
         }
     }
 
@@ -1054,11 +1114,30 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
         try? fileManager.removeItem(at: journalURL)
     }
 
-    private func completeDelete(_ operation: DeleteJournal, journalURL: URL) throws {
+    /// Completes a delete journal. For an audio removal (`audioRemovedAt`),
+    /// the live call first flags the metadata; when that write fails, the
+    /// journal is removed (the audio stays, as the user is told) and the
+    /// error rethrown. A replay never writes the flag: it removes audio only
+    /// when the metadata on disk already carries `audioRemovedAt`, and
+    /// otherwise discards the journal and keeps the audio.
+    private func completeDelete(_ operation: DeleteJournal, journalURL: URL, isReplay: Bool = false) throws {
         if let removedAt = operation.audioRemovedAt {
+            let flagged: Bool
+            if isReplay {
+                flagged = metadataCarriesAudioRemoval(operation)
+            } else {
+                do {
+                    flagged = try markAudioRemoved(operation, at: removedAt)
+                } catch {
+                    if !metadataCarriesAudioRemoval(operation) {
+                        try? fileManager.removeItem(at: journalURL)
+                    }
+                    throw error
+                }
+            }
             // Never remove audio the metadata does not say is removed: an
             // unreadable (or newer-schema) metadata file keeps its audio.
-            guard try markAudioRemoved(operation, at: removedAt) else {
+            guard flagged else {
                 try? fileManager.removeItem(at: journalURL)
                 return
             }
@@ -1070,6 +1149,16 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             }
         }
         try? fileManager.removeItem(at: journalURL)
+    }
+
+    /// Whether the recording named by an audio-removal journal is on disk
+    /// with `audioRemovedAt` set.
+    private func metadataCarriesAudioRemoval(_ operation: DeleteJournal) -> Bool {
+        guard let name = operation.metadataFileName,
+              let url = try? StoragePath.containedURL(in: folderURL, fileName: name),
+              let current = readRecording(url),
+              current.id == operation.recordingID else { return false }
+        return !current.hasAudio
     }
 
     /// The first half of an audio removal: the metadata as on disk (read

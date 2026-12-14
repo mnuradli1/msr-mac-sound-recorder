@@ -70,8 +70,11 @@ struct StorageManagementTests {
         #expect(try library.loadRecordings().isEmpty)
     }
 
-    @Test func journalReplayFlagsTheMetadataBeforeRemovingFiles() throws {
-        // Crash point 1: the journal was written, nothing else happened.
+    @Test func journalReplayBeforeTheFlagKeepsTheAudio() throws {
+        // Crash point 1: the journal was written, nothing else happened. The
+        // replay never writes the flag itself (a failed live write would
+        // otherwise delete audio the user was told was kept): the journal is
+        // discarded and the recording keeps its audio.
         let folder = try StorageTempFolder()
         let library = RecordingLibrary(folderURL: folder.url)
         let item = try folder.addRecording(library, name: "Interrupted")
@@ -82,10 +85,10 @@ struct StorageManagementTests {
 
         let loaded = try #require(try RecordingLibrary(folderURL: folder.url).loadRecordings().first)
         #expect(loaded.id == item.id)
-        #expect(!loaded.hasAudio)
-        #expect(loaded.metadata.audioRemovedAt == Date(timeIntervalSince1970: 1_000))
-        #expect(!FileManager.default.fileExists(atPath: item.audioURL.path))
-        #expect(!FileManager.default.fileExists(atPath: item.waveformURL.path))
+        #expect(loaded.hasAudio)
+        #expect(loaded.metadata.audioRemovedAt == nil)
+        #expect(FileManager.default.fileExists(atPath: item.audioURL.path))
+        #expect(FileManager.default.fileExists(atPath: item.waveformURL.path))
         #expect(FileManager.default.fileExists(atPath: item.transcriptURL.path))
         #expect(!folder.names().contains { $0.hasPrefix(".delete-") })
     }
@@ -386,5 +389,80 @@ private final class StorageTempFolder: @unchecked Sendable {
         ]
         let data = try JSONSerialization.data(withJSONObject: object)
         try data.write(to: url.appendingPathComponent(".delete-\(item.id.uuidString).json"))
+    }
+}
+
+/// 1.5 review, findings 2 and 11: a failed flag write never leaves a journal
+/// that deletes the audio later, replay never throws out of a load, and a
+/// lost flag (corrupt metadata, unflagged backup) keeps the notes listed.
+@Suite("1.5 review: audio-removal journal")
+struct AudioRemovalJournalReviewTests {
+    @Test func failedFlagWriteRemovesTheJournalAndKeepsTheAudio() throws {
+        let folder = try StorageTempFolder()
+        let library = RecordingLibrary(folderURL: folder.url)
+        let item = try folder.addRecording(library, name: "Flag Fails")
+        try library.writeTranscript("Kept text", for: item)
+        // A non-empty directory where the metadata backup goes makes the
+        // metadata write fail (the backup link cannot be replaced).
+        let blocker = DurableFile.backupURL(for: item.metadataURL)
+        try? FileManager.default.removeItem(at: blocker)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: blocker.appendingPathComponent("keep"))
+
+        #expect(throws: (any Error).self) { try library.deleteAudioKeepingNotes(item) }
+        #expect(FileManager.default.fileExists(atPath: item.audioURL.path))
+        #expect(!folder.names().contains { $0.hasPrefix(".delete-") }, "journal left behind")
+
+        // The next load (blocker gone) must not remove the audio either.
+        try FileManager.default.removeItem(at: blocker)
+        MetadataIndex.drop(for: folder.url)
+        let loaded = try #require(try RecordingLibrary(folderURL: folder.url).loadRecordings().first)
+        #expect(loaded.hasAudio)
+        #expect(FileManager.default.fileExists(atPath: item.audioURL.path))
+    }
+
+    @Test func aFailingJournalNeverEmptiesTheLibrary() throws {
+        let folder = try StorageTempFolder()
+        let library = RecordingLibrary(folderURL: folder.url)
+        let kept = try folder.addRecording(library, name: "Still Listed")
+        // A delete journal naming a file outside the folder throws on every replay.
+        let bad: [String: Any] = ["recordingID": UUID().uuidString, "fileNames": ["../outside.m4a"]]
+        try JSONSerialization.data(withJSONObject: bad)
+            .write(to: folder.url.appendingPathComponent(".delete-\(UUID().uuidString).json"))
+        MetadataIndex.drop(for: folder.url)
+        let loaded = try RecordingLibrary(folderURL: folder.url).loadRecordings()
+        #expect(loaded.map(\.id) == [kept.id])
+        MetadataIndex.drop(for: folder.url)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().map(\.id) == [kept.id])
+    }
+
+    @Test func corruptFlaggedMetadataWithUnflaggedBackupKeepsTheNotesListed() throws {
+        let folder = try StorageTempFolder()
+        let library = RecordingLibrary(folderURL: folder.url)
+        let item = try folder.addRecording(library, name: "Lost Flag")
+        try library.writeTranscript("Kept text", for: item)
+        let removed = try library.deleteAudioKeepingNotes(item)
+        #expect(!removed.hasAudio)
+        // The flagged metadata becomes unreadable; its `.bak` predates the flag.
+        try Data("not json".utf8).write(to: item.metadataURL)
+        MetadataIndex.drop(for: folder.url)
+
+        let loaded = try #require(try RecordingLibrary(folderURL: folder.url).loadRecordings().first)
+        #expect(loaded.id == item.id)
+        #expect(!loaded.hasAudio)
+        #expect(FileManager.default.fileExists(atPath: item.transcriptURL.path))
+        MetadataIndex.drop(for: folder.url)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().first?.hasAudio == false)
+    }
+
+    @Test func missingAudioWithoutNotesStaysHidden() throws {
+        let folder = try StorageTempFolder()
+        let library = RecordingLibrary(folderURL: folder.url)
+        let item = try folder.addRecording(library, name: "No Notes")
+        try library.rename(item, to: "No Notes Renamed")   // creates a `.bak`
+        try FileManager.default.removeItem(at: item.audioURL)
+        try Data("not json".utf8).write(to: item.metadataURL)
+        MetadataIndex.drop(for: folder.url)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().isEmpty)
     }
 }
