@@ -284,3 +284,46 @@ struct DiagnosticsPrivacyReviewTests {
         #expect(named == "at <path>/[recording]")
     }
 }
+
+/// Finding 6: release links only ever point at this repository on github.com.
+@Suite("1.5 review: update URLs")
+struct UpdateURLReviewTests {
+    private func release(html: String, dmg: String) throws -> ReleaseInfo {
+        let object: [String: Any] = [
+            "tag_name": "v1.6", "html_url": html,
+            "assets": [["name": "MSR.dmg", "browser_download_url": dmg]]
+        ]
+        return try UpdateChecker.parseRelease(JSONSerialization.data(withJSONObject: object))
+    }
+
+    @Test func repositoryLinksAreKept() throws {
+        let info = try release(
+            html: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6",
+            dmg: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/download/v1.6/MSR.dmg")
+        #expect(info.htmlURL.absoluteString.hasSuffix("/releases/tag/v1.6"))
+        #expect(info.dmgURL?.lastPathComponent == "MSR.dmg")
+    }
+
+    @Test func foreignLinksFallBackToTheReleasesPage() throws {
+        let bad = [
+            "javascript:alert(1)",
+            "http://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6",
+            "https://github.com.evil.example/mnuradli1/msr-mac-sound-recorder/releases",
+            "https://evil.example/mnuradli1/msr-mac-sound-recorder/releases",
+            "https://github.com/mnuradli1/msr-mac-sound-recorder-evil/releases/tag/v1.6",
+            "https://github.com/someone/msr-mac-sound-recorder/releases/tag/v1.6",
+            "https://user@github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6",
+            "https://github.com:8443/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6"
+        ]
+        for link in bad {
+            let info = try release(html: link, dmg: link)
+            #expect(info.htmlURL == UpdateChecker.releasesPage, "kept \(link)")
+            #expect(info.dmgURL == nil, "kept dmg \(link)")
+        }
+        // A repository page that is not a release download is no DMG link.
+        let info = try release(
+            html: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6",
+            dmg: "https://github.com/mnuradli1/msr-mac-sound-recorder/raw/main/MSR.dmg")
+        #expect(info.dmgURL == nil)
+    }
+}

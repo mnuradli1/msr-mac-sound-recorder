@@ -49,17 +49,17 @@ struct UpdateCheckerTests {
     static func releaseJSON(tag: String, dmg: Bool = true) -> Data {
         var assets: [[String: String]] = [[
             "name": "MSR-Meeting-Recorder-\(tag)-app.zip",
-            "browser_download_url": "https://github.com/o/r/releases/download/\(tag)/MSR-app.zip"
+            "browser_download_url": "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/download/\(tag)/MSR-app.zip"
         ]]
         if dmg {
             assets.append([
                 "name": "MSR-Meeting-Recorder-\(tag).dmg",
-                "browser_download_url": "https://github.com/o/r/releases/download/\(tag)/MSR.dmg"
+                "browser_download_url": "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/download/\(tag)/MSR.dmg"
             ])
         }
         let object: [String: Any] = [
             "tag_name": tag,
-            "html_url": "https://github.com/o/r/releases/tag/\(tag)",
+            "html_url": "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/\(tag)",
             "body": "## What's Changed\n* things",
             "assets": assets
         ]
@@ -77,7 +77,7 @@ struct UpdateCheckerTests {
         #expect(latest.displayVersion == "1.5A")
         #expect(latest.dmgURL?.lastPathComponent == "MSR.dmg")
         #expect(latest.downloadURL == latest.dmgURL)
-        #expect(latest.htmlURL.absoluteString == "https://github.com/o/r/releases/tag/v1.5A")
+        #expect(latest.htmlURL.absoluteString == "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.5A")
         #expect(latest.notes.contains("What's Changed"))
         let request = try #require(stub.lastRequest)
         #expect(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github+json")
@@ -118,8 +118,7 @@ struct UpdateCheckerTests {
     }
 
     @Test func malformedJSONFails() async {
-        for body in [Data("not json".utf8), Data(#"{"tag_name":""}"#.utf8), Data(#"{"html_url":"https://x"}"#.utf8),
-                     Data(#"{"tag_name":"v1","html_url":"javascript:alert(1)"}"#.utf8)] {
+        for body in [Data("not json".utf8), Data(#"{"tag_name":""}"#.utf8), Data(#"{"html_url":"https://x"}"#.utf8)] {
             let stub = UpdateStub(.ok(body))
             await #expect(throws: UpdateCheckError.malformedResponse) {
                 _ = try await stub.checker.check(currentVersion: "1.4B")
@@ -172,8 +171,8 @@ struct UpdateCheckAppTests {
     private func release(_ tag: String) -> ReleaseInfo {
         ReleaseInfo(
             tagName: tag,
-            htmlURL: URL(string: "https://github.com/o/r/releases/tag/\(tag)")!,
-            dmgURL: URL(string: "https://github.com/o/r/releases/download/\(tag)/MSR.dmg")!
+            htmlURL: URL(string: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/\(tag)")!,
+            dmgURL: URL(string: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/download/\(tag)/MSR.dmg")!
         )
     }
 

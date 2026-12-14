@@ -142,17 +142,32 @@ public struct UpdateChecker: Sendable {
             var assets: [Asset]?
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              !payload.tag_name.trimmingCharacters(in: .whitespaces).isEmpty,
-              let htmlURL = URL(string: payload.html_url), htmlURL.scheme == "https" else {
+              !payload.tag_name.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw UpdateCheckError.malformedResponse
         }
+        // Only this repository's pages on github.com; anything else opens the releases page.
+        let htmlURL: URL = URL(string: payload.html_url).flatMap { isRepositoryPage($0) ? $0 : nil } ?? releasesPage
         let dmg = (payload.assets ?? []).compactMap { asset -> URL? in
             guard let link = asset.browser_download_url,
-                  let url = URL(string: link), url.scheme == "https",
+                  let url = URL(string: link), isReleaseDownload(url),
                   (asset.name ?? url.lastPathComponent).lowercased().hasSuffix(".dmg") else { return nil }
             return url
         }.first
         return ReleaseInfo(tagName: payload.tag_name, htmlURL: htmlURL, notes: payload.body ?? "", dmgURL: dmg)
+    }
+
+    static let repositoryPathPrefix = "/mnuradli1/msr-mac-sound-recorder/"
+
+    /// `https://github.com/mnuradli1/msr-mac-sound-recorder/…` (exact host, no user, no port).
+    public static func isRepositoryPage(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "github.com",
+              url.user == nil, url.password == nil, url.port == nil else { return false }
+        return url.path.hasPrefix(repositoryPathPrefix) && !url.path.contains("/../")
+    }
+
+    /// `https://github.com/mnuradli1/msr-mac-sound-recorder/releases/download/…`.
+    public static func isReleaseDownload(_ url: URL) -> Bool {
+        isRepositoryPage(url) && url.path.hasPrefix(repositoryPathPrefix + "releases/download/")
     }
 
     /// Compares the running version with the latest release.
