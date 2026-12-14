@@ -150,6 +150,8 @@ final class AppViewModel: ObservableObject {
     /// The menu-bar quick recorder (status item + panel). Installed by the app
     /// scene (`installQuickRecorder()`); `nil` in tests and other hosts.
     private(set) var quickRecorder: QuickRecorderController?
+    /// Update check, status-message log and diagnostics export (`AppViewModel+Distribution.swift`).
+    let distribution = DistributionController()
     @Published var selectedExportFormat: TranscriptExportFormat = .markdown
     @Published var exportPreview = ""
     @Published var transcriptSaveMessage = ""
@@ -836,6 +838,7 @@ final class AppViewModel: ObservableObject {
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        startDistributionServices(isolatedHost: recordingsFolderOverride != nil)
         installPowerObservers()
         microphoneDevices = AudioDeviceCatalog.microphones()
         globalHotkeyService.configure(enabled: settings.globalShortcutEnabled) { [weak self] in
@@ -1255,12 +1258,6 @@ final class AppViewModel: ObservableObject {
         guard !items.isEmpty else { return }
         let current = selectedRecording.flatMap { selected in items.firstIndex(where: { $0.id == selected.id }) } ?? 0
         select(items[min(max(0, current + offset), items.count - 1)])
-    }
-
-    func checkForUpdates() {
-        if let url = URL(string: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases") {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func persistWindowSize(_ size: CGSize) {

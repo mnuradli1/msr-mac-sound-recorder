@@ -159,7 +159,8 @@ struct MSRMeetingRecorderApp: App {
             }
 
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { viewModel.checkForUpdates() }
+                Button("Check for Updates…") { viewModel.checkForUpdatesFromMenu() }
+                Button("Export Diagnostics…") { viewModel.exportDiagnosticsWithSavePanel() }
             }
         }
 

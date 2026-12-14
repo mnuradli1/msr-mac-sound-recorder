@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MSRCore
 
 private func msrUncaughtExceptionHandler(_ exception: NSException) {
     CrashLogService.recordException(exception)
@@ -27,8 +28,7 @@ enum CrashLogService {
     }
 
     private static func write(title: String, details: String) {
-        let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/MSR", isDirectory: true)
+        let folder = logFolder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let formatter = ISO8601DateFormatter()
         let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -39,22 +39,19 @@ enum CrashLogService {
         rotate()
     }
 
+    /// The same rules the diagnostics bundle re-applies (`DiagnosticsRedactor`).
     private static func sanitized(_ value: String) -> String {
-        let patterns = [
-            #"(?i)bearer\s+[a-z0-9._~+/=-]+"#,
-            #"(?i)(api[_ -]?key|token|xi-api-key)\s*[:=]\s*[^\s,;]+"#,
-            #"\bsk[-_][A-Za-z0-9_-]{8,}\b"#
-        ]
-        return patterns.reduce(value) { partial, pattern in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return partial }
-            let range = NSRange(partial.startIndex..., in: partial)
-            return regex.stringByReplacingMatches(in: partial, range: range, withTemplate: "[REDACTED]")
-        }
+        DiagnosticsRedactor.redactSecrets(value)
+    }
+
+    /// Where crash logs are kept (`~/Library/Logs/MSR`).
+    static var logFolder: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/MSR", isDirectory: true)
     }
 
     private static func rotate() {
-        let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/MSR", isDirectory: true)
+        let folder = logFolder
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: [.contentModificationDateKey],
