@@ -206,6 +206,13 @@ enum UISnapshotCapture {
            let tab = RecordingDetailTab.allCases.first(where: { $0.rawValue.lowercased() == tabName }) {
             viewModel.selectedDetailTab = tab
         }
+
+        if let term = environment["MSR_UI_SNAPSHOT_FIND"], !term.isEmpty {
+            let find = viewModel.transcriptFind
+            find.open(environment["MSR_UI_SNAPSHOT_FIND_MODE"] == "replace" ? .replace : .find)
+            find.findText = term
+            find.replaceText = environment["MSR_UI_SNAPSHOT_REPLACE"] ?? ""
+        }
     }
 
     /// Popovers (e.g. the speaker-name popover) are child windows that a

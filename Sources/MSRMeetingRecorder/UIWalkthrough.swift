@@ -576,6 +576,7 @@ final class UIWalkthrough {
         await step("13-onboarding") { try await self.onboarding() }
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
         await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
+        await step("15-find-and-highlight") { try await self.findAndHighlight() }
     }
 
     private func sidebarSelection() async throws -> String {
@@ -1499,7 +1500,7 @@ final class UIWalkthrough {
 
     // MARK: Helpers
 
-    private func select(_ recording: RecordingItem) async throws -> String {
+    func select(_ recording: RecordingItem) async throws -> String {
         let identifier = "msr.sidebar.row.\(recording.id.uuidString)"
         let row = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), timeout: 3),
                               "sidebar row \(identifier) not in AX tree")
@@ -1508,7 +1509,7 @@ final class UIWalkthrough {
     }
 
     /// The segment labelled `label` inside the segmented control `identifier`.
-    private func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
+    func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         let nodes = await ax.snapshot(window: window)

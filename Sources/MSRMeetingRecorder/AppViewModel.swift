@@ -147,6 +147,8 @@ final class AppViewModel: ObservableObject {
     /// separate for the same reason (4 Hz while playing, continuous while a
     /// trim slider is dragged).
     let playback = PlaybackState()
+    /// Notes tab search highlighting and find & replace (`TranscriptFindController`).
+    lazy var transcriptFind = TranscriptFindController(owner: self)
     /// The menu-bar quick recorder (status item + panel). Installed by the app
     /// scene (`installQuickRecorder()`); `nil` in tests and other hosts.
     private(set) var quickRecorder: QuickRecorderController?

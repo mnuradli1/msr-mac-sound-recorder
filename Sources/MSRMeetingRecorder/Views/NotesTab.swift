@@ -40,7 +40,13 @@ enum TranscriptMode: String, CaseIterable, Identifiable {
 
 struct TranscriptPanel: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var find: TranscriptFindController
     @State private var mode: TranscriptMode = UISnapshotCapture.requestedTranscriptMode == "edit" ? .edit : .read
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        _find = ObservedObject(wrappedValue: viewModel.transcriptFind)
+    }
 
     private var canRead: Bool { !viewModel.transcriptSegments.isEmpty }
     private var effectiveMode: TranscriptMode { canRead ? mode : .edit }
@@ -68,6 +74,10 @@ struct TranscriptPanel: View {
                 saveStatus
             }
 
+            if find.isBarOpen || (find.isActive && effectiveMode == .read) {
+                TranscriptFindBar(viewModel: viewModel, find: find)
+            }
+
             ZStack {
                 content
                 overlays
@@ -93,7 +103,11 @@ struct TranscriptPanel: View {
                     .disabled(!viewModel.hasTranscript)
             }
         }
-        .onChange(of: viewModel.selectedRecording?.id) { _, _ in mode = .read }
+        .onChange(of: viewModel.selectedRecording?.id) { _, _ in mode = find.barMode == .replace ? .edit : .read }
+        // Find & replace works on the text: opening it switches to Edit text.
+        .onChange(of: find.barMode) { _, barMode in if barMode == .replace { mode = .edit } }
+        .onChange(of: effectiveMode, initial: true) { _, newMode in find.isEditMode = newMode == .edit }
+        .onAppear { if find.barMode == .replace { mode = .edit } }
     }
 
     @ViewBuilder
@@ -132,7 +146,13 @@ struct TranscriptPanel: View {
                     onJump: viewModel.jumpToTranscriptSegment,
                     canRenameSpeakers: viewModel.canRenameSpeakers,
                     originalLabel: viewModel.originalSpeakerLabel(for:),
-                    onRenameSpeaker: viewModel.renameSpeaker(label:to:)
+                    onRenameSpeaker: viewModel.renameSpeaker(label:to:),
+                    highlights: find.isActive ? TranscriptHighlights(
+                        matches: find.readMatches,
+                        bySegment: find.readMatchesBySegment,
+                        current: find.currentIndex,
+                        scrollRequest: find.scrollRequest
+                    ) : nil
                 )
             }
         case .edit:
@@ -206,10 +226,34 @@ struct TranscriptReaderView: View {
     var originalLabel: (String) -> String? = { _ in nil }
     var onRenameSpeaker: ((String, String) -> Void)?
 
+    /// Search or find matches to highlight (`nil`: none).
+    var highlights: TranscriptHighlights?
+
     /// Index of the segment whose speaker popover is open.
     @State private var editingIndex: Int? = UISnapshotCapture.requestedSpeakerPopoverIndex
 
     var body: some View {
+        ScrollViewReader { proxy in
+            reader
+                .onChange(of: highlights?.scrollRequest) { _, request in
+                    scroll(to: request, with: proxy, animated: true)
+                }
+                // A match chosen while another tab or Edit mode was showing.
+                .onAppear { scroll(to: highlights?.scrollRequest, with: proxy, animated: false) }
+        }
+    }
+
+    private func scroll(to request: TranscriptFindController.ScrollRequest?, with proxy: ScrollViewProxy, animated: Bool) {
+        guard let request, segments.indices.contains(request.segment) else { return }
+        let id = segments[request.segment].id
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
+        }
+    }
+
+    private var reader: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
@@ -234,18 +278,25 @@ struct TranscriptReaderView: View {
                                 }
                             }
                         }
-                        Text(segment.text)
+                        segmentText(segment, index: index)
                             .font(.system(size: 14))
                             .lineSpacing(3)
                             .foregroundStyle(Theme.textPrimary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .id(segment.id)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
         }
+    }
+
+    /// The segment text, with its matches highlighted (only segments that have any).
+    private func segmentText(_ segment: TranscriptSegment, index: Int) -> Text {
+        guard let highlights, let indices = highlights.bySegment[index] else { return Text(segment.text) }
+        return Text(highlights.attributed(segment.text, matchIndices: indices))
     }
 
     @ViewBuilder
@@ -283,6 +334,36 @@ struct TranscriptReaderView: View {
                 onCancel: { editingIndex = nil }
             )
         }
+    }
+}
+
+/// Read-mode highlights from `TranscriptFindController` (precomputed matches).
+struct TranscriptHighlights {
+    let matches: [TranscriptMatch]
+    /// Indices into `matches`, by segment index.
+    let bySegment: [Int: [Int]]
+    let current: Int
+    let scrollRequest: TranscriptFindController.ScrollRequest?
+
+    /// `text` with the given matches' backgrounds set; the current match stands out.
+    func attributed(_ text: String, matchIndices: [Int]) -> AttributedString {
+        var attributed = AttributedString(text)
+        let utf8 = text.utf8
+        let count = utf8.count
+        for matchIndex in matchIndices where matches.indices.contains(matchIndex) {
+            let range = matches[matchIndex].range
+            guard range.upperBound <= count else { continue }
+            let lower = utf8.index(utf8.startIndex, offsetBy: range.lowerBound)
+            let upper = utf8.index(utf8.startIndex, offsetBy: range.upperBound)
+            guard let target = Range(lower..<upper, in: attributed) else { continue }
+            if matchIndex == current {
+                attributed[target].backgroundColor = Color(nsColor: .findHighlightColor)
+                attributed[target].foregroundColor = Color.black
+            } else {
+                attributed[target].backgroundColor = Color.yellow.opacity(0.32)
+            }
+        }
+        return attributed
     }
 }
 

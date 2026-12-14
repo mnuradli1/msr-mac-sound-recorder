@@ -48,6 +48,13 @@ The overflow menu (⋯), Recording → **Copy Meeting Notes** (⌘⇧C), and the
 
 In Notes → Read, click a speaker chip ("Speaker 1") to name that speaker. Return saves, Escape cancels, and an empty name restores the original label. The name replaces the label everywhere in the transcript text and segments (so Edit mode, search and exports agree); the original label is kept in the recording metadata. ⋯ → **Reset speaker names** restores every original label. Re-transcribing a recording starts again from the provider's labels.
 
+## Find and Replace in Transcripts
+
+- **Search highlighting.** While the sidebar search has text, Notes → Read highlights every matching word in the selected transcript (case- and accent-insensitive, like the search itself), shows "1 of 12 matches" with previous/next (Recording → Find Next/Previous Match, ⌘G / ⇧⌘G), scrolls to each match, and offers a play button that seeks the audio to that passage.
+- **Find in Transcript…** (⇧⌘F; ⌘F stays "Search Recordings") opens a find bar over the transcript with **Aa** (match case; off also ignores accents) and **Whole word**. Esc (or ×) closes it.
+- **Find and Replace…** (⌥⌘F) switches to Edit text and adds Replace and **Replace All (n)**. Speaker name lines (`Speaker 1:`, `[00:01] Adli:`) are never changed; when the find text is a speaker's name, **Rename speaker instead** renames that speaker everywhere. **Undo Replace** takes back the last replace (one level) as long as the text has not changed since. Replacing saves through the normal transcript autosave and is unavailable while that recording is transcribing or being summarized.
+- Matching runs off the main thread: on a 5-hour (~300,000-character) transcript, highlighting takes about 6 ms, find 1 ms and Replace All 5 ms (release build, Apple silicon). The sidebar rows show no snippets.
+
 ## Use the App While Recording
 
 Meetings run for hours, so the whole app stays usable during a recording session (recording or paused): select, search and sort recordings, switch tabs, read and edit transcripts and summaries, transcribe, retry or cancel, summarize, copy and export, rename, delete or import other recordings. The recording bar, the floating indicator and the menu-bar quick recorder keep showing the session.
