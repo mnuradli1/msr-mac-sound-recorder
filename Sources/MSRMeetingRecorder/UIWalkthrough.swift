@@ -917,11 +917,18 @@ final class UIWalkthrough {
         let autoTranscribeBefore = viewModel.settings.autoTranscribe
         viewModel.settings.autoTranscribe = false
         defer { viewModel.settings.autoTranscribe = autoTranscribeBefore }
+        let withSegments: [RecordingItem] = viewModel.filteredRecordings.filter {
+            FileManager.default.fileExists(atPath: $0.transcriptSegmentsURL.path)
+        }
+        // Without a live transcription (skip-live mode) the only recording with
+        // segments may be the selected one: start from a different row so the
+        // step still browses *to* a transcript mid-recording.
+        if withSegments.count == 1, withSegments.first?.id == viewModel.selectedRecording?.id,
+           let start = viewModel.filteredRecordings.first(where: { $0.id != withSegments.first?.id }) {
+            viewModel.select(start)
+        }
         let other = try require(
-            viewModel.filteredRecordings.first {
-                $0.id != viewModel.selectedRecording?.id
-                    && FileManager.default.fileExists(atPath: $0.transcriptSegmentsURL.path)
-            },
+            withSegments.first { $0.id != viewModel.selectedRecording?.id },
             "no other recording with transcript segments to browse"
         )
         let recordQuery = AXDriver.Query(identifier: "msr.recordingBar.record")
@@ -1014,8 +1021,14 @@ final class UIWalkthrough {
         try check(latestJob(for: saved.id) == nil, "a transcription was queued although auto-transcribe was off in this step")
         // Back to step 7's recording for steps 8–9.
         viewModel.clearActivityNotice()
-        if let homeID, let home = viewModel.recordings.first(where: { $0.id == homeID }) {
+        // Steps 8a–8e need a transcript: in skip-live mode step 7's recording has
+        // none, so stay on the fixture recording this step browsed to.
+        let home: RecordingItem? = homeID.flatMap { id in viewModel.recordings.first { $0.id == id } }
+        let homeHasTranscript: Bool = home.map { FileManager.default.fileExists(atPath: $0.transcriptURL.path) } ?? false
+        if let home, homeHasTranscript {
             _ = try await select(home)
+        } else if let browsed = viewModel.recordings.first(where: { $0.id == other.id }) {
+            _ = try await select(browsed)
         }
         return log.joined(separator: "; ")
     }
