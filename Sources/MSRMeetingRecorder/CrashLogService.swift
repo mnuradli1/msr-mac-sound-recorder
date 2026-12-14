@@ -75,6 +75,7 @@ final class MSRApplicationDelegate: NSObject, NSApplicationDelegate {
     var isFinalizingBeforeQuit = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        Self.refuseUnsafeScriptedRun()
         CrashLogService.install()
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
@@ -83,5 +84,19 @@ final class MSRApplicationDelegate: NSObject, NSApplicationDelegate {
             existing.activate(options: [.activateAllWindows])
             NSApp.terminate(nil)
         }
+    }
+
+    /// Scenario and snapshot runs edit, rename and delete recordings: they
+    /// exit before anything (library load, journal replay, crash log) runs
+    /// unless `MSR_RECORDINGS_FOLDER` is a fixture folder (`AutomatedRunGuard`).
+    private static func refuseUnsafeScriptedRun() {
+        let decision = AutomatedRunGuard.evaluate(
+            environment: ProcessInfo.processInfo.environment,
+            defaultFolder: AutomatedRunGuard.defaultRecordingsFolder,
+            sentinelExists: { FileManager.default.fileExists(atPath: $0.path) }
+        )
+        guard case let .refused(reason) = decision else { return }
+        FileHandle.standardError.write(Data("MSR: refusing scripted run: \(reason)\n".utf8))
+        exit(3)
     }
 }

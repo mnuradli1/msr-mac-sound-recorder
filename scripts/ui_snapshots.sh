@@ -30,11 +30,22 @@ else
 fi
 EMPTY_FIXTURE="${FIXTURE%/}-empty"
 OUT_DIR="${MSR_UI_OUT_DIR:-$ROOT_DIR/artifacts}"
-mkdir -p "$OUT_DIR" "$EMPTY_FIXTURE"
+mkdir -p "$OUT_DIR"
 
 if [[ ! -d "$FIXTURE" ]]; then
   "$ROOT_DIR/scripts/make_ui_fixture.sh" "$FIXTURE"
+elif [[ ! -f "$FIXTURE/.msr-fixture" ]]; then
+  # The app refuses snapshot runs on a folder without the fixture sentinel
+  # (AutomatedRunGuard); never stamp a folder this script did not create.
+  echo "Refusing: $FIXTURE exists but is not a fixture made by make_ui_fixture.sh (no .msr-fixture)." >&2
+  exit 1
 fi
+if [[ -d "$EMPTY_FIXTURE" && ! -f "$EMPTY_FIXTURE/.msr-fixture" && -n "$(ls -A "$EMPTY_FIXTURE")" ]]; then
+  echo "Refusing: $EMPTY_FIXTURE exists, is not empty and has no .msr-fixture sentinel." >&2
+  exit 1
+fi
+mkdir -p "$EMPTY_FIXTURE"
+touch "$EMPTY_FIXTURE/.msr-fixture"
 
 # name|folder(fixture/empty)|key=value env pairs separated by spaces
 SHOTS=(

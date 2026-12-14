@@ -13,10 +13,10 @@ extension UIWalkthrough {
     func storageManagement() async throws -> String {
         let totals = try await checkStorageSettings()
 
+        // The fixture recording only: never fall back to another recording.
         let target = try require(
-            viewModel.recordings.first { $0.id == Self.storageFixtureID && $0.hasAudio }
-                ?? viewModel.recordings.first { $0.hasAudio && (viewModel.storageFacts(for: $0)?.transcriptBytes ?? 0) > 0 },
-            "no fixture recording with audio and a transcript"
+            viewModel.recordings.first { $0.id == Self.storageFixtureID && $0.hasAudio },
+            "fixture recording \(Self.storageFixtureID) with audio not found"
         )
         if viewModel.selectedRecording?.id != target.id {
             _ = try await select(target)

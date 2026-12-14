@@ -59,6 +59,7 @@ fi
 "$ROOT_DIR/scripts/make_ui_fixture.sh" "$FIXTURE"
 EMPTY="$WORK/empty"
 mkdir -p "$EMPTY"
+touch "$EMPTY/.msr-fixture"  # fixture sentinel (AutomatedRunGuard)
 [[ -n "$LOG_DIR" ]] && mkdir -p "$LOG_DIR"
 [[ -n "$SNAPSHOT_DIR" ]] && mkdir -p "$SNAPSHOT_DIR"
 
