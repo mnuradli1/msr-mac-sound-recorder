@@ -40,11 +40,9 @@ struct MSRMeetingRecorderApp: App {
                 }
                 .keyboardShortcut("f", modifiers: [.command])
 
-                Button("Clear Search") {
-                    NotificationCenter.default.post(name: .clearRecordingSearch, object: nil)
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(!viewModel.isSearchingRecordings)
+                // Clear Search / Close Find Bar (Esc), Find in Transcript… (⇧⌘F),
+                // Find and Replace… (⌥⌘F), Find Next/Previous Match (⌘G / ⇧⌘G).
+                TranscriptFindCommands(viewModel: viewModel, find: viewModel.transcriptFind)
 
                 Divider()
 
