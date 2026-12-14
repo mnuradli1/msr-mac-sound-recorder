@@ -462,8 +462,8 @@ final class UIWalkthrough {
 
     private static let settingsTitle = "MSR Settings"
 
-    private let viewModel: AppViewModel
-    private let ax = AXDriver()
+    let viewModel: AppViewModel
+    let ax = AXDriver()
     private var passed = 0
     private var failed = 0
     private var skipped = 0
@@ -534,7 +534,7 @@ final class UIWalkthrough {
         exit(0)
     }
 
-    private func mainWindow() -> NSWindow? {
+    func mainWindow() -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.title != Self.settingsTitle }
     }
 
@@ -575,6 +575,7 @@ final class UIWalkthrough {
         await step("12-quick-recorder") { try await self.quickRecorder(window: window) }
         await step("13-onboarding") { try await self.onboarding() }
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
+        await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
     }
 
     private func sidebarSelection() async throws -> String {
@@ -1581,11 +1582,11 @@ final class UIWalkthrough {
         }
     }
 
-    private func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
+    func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
         if !condition { throw StepFailure(detail: detail()) }
     }
 
-    private func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
+    func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
         guard let value else { throw StepFailure(detail: detail()) }
         return value
     }

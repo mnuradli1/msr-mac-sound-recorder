@@ -392,6 +392,7 @@ private struct AdvancedSettingsTab: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            DistributionSettingsSections(viewModel: viewModel, controller: viewModel.distribution)
         }
         .formStyle(.grouped)
     }

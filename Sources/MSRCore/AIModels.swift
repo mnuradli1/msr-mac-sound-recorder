@@ -210,6 +210,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `.default` (`false`); settings saved before this key existed decode as
     /// `true` (an existing user upgrading never sees the first-run sheet).
     public var hasCompletedOnboarding: Bool
+    /// Checks GitHub for a newer release at most once a day at launch. Off by
+    /// default (local-first); "Check for Updates…" works either way.
+    public var automaticUpdateCheck: Bool
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -235,7 +238,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: false,
         windowWidth: 1_180,
         windowHeight: 760,
-        hasCompletedOnboarding: false
+        hasCompletedOnboarding: false,
+        automaticUpdateCheck: false
     )
 
     public init(
@@ -262,7 +266,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: Bool = false,
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        automaticUpdateCheck: Bool = false
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -288,6 +293,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.automaticUpdateCheck = automaticUpdateCheck
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +303,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case rememberCredentials, showMenuBarControl, globalShortcutEnabled, localAPIEnabled, windowWidth, windowHeight
         case showMenuBarTimer
         case hasCompletedOnboarding
+        case automaticUpdateCheck
     }
 
     public init(from decoder: Decoder) throws {
@@ -330,6 +337,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // user: don't show the first-run sheet after an upgrade. Fresh installs
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        automaticUpdateCheck = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateCheck) ?? defaults.automaticUpdateCheck
     }
 }
 

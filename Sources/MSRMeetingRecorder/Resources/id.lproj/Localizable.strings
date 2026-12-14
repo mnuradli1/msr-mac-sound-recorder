@@ -391,3 +391,30 @@
 "Resume queue" = "Lanjutkan antrean";
 "Run the paused transcriptions again after fixing billing" = "Jalankan lagi transkripsi yang dijeda setelah tagihan diperbaiki";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs menolak permintaan karena masalah tagihan (tagihan belum dibayar atau kuota habis). Perbaiki tagihan di akun ElevenLabs Anda, lalu coba lagi.";
+
+// MARK: - Update check and diagnostics (1.5)
+"Download" = "Unduh";
+"Release notes" = "Catatan rilis";
+"Check for updates automatically" = "Periksa pembaruan secara otomatis";
+"Current version: %@" = "Versi saat ini: %@";
+"Check now" = "Periksa sekarang";
+"Updates" = "Pembaruan";
+"When on, MSR asks GitHub for the latest release at most once a day at launch. Nothing about you or your recordings is sent. Off by default." = "Jika aktif, MSR menanyakan rilis terbaru ke GitHub paling banyak sekali sehari saat dibuka. Tidak ada data tentang Anda atau rekaman Anda yang dikirim. Nonaktif secara bawaan.";
+"Diagnostics" = "Diagnostik";
+"Diagnostics bundle" = "Paket diagnostik";
+"Export Diagnostics…" = "Ekspor Diagnostik…";
+"A zip for bug reports: versions, settings, setup health, transcription job states, crash logs and recent status messages. No audio, transcripts, summaries, recording titles or API keys." = "File zip untuk laporan bug: versi, pengaturan, kesehatan penyiapan, status tugas transkripsi, log crash, dan pesan status terbaru. Tanpa audio, transkrip, ringkasan, judul rekaman, atau kunci API.";
+"Checking for updates…" = "Memeriksa pembaruan…";
+"MSR %@ is available (you have %@)." = "MSR %@ sudah tersedia (versi Anda %@).";
+"You're up to date (MSR %@)." = "Aplikasi Anda sudah versi terbaru (MSR %@).";
+"The latest release is MSR %@; this build (%@) cannot be compared." = "Rilis terbaru adalah MSR %@; build ini (%@) tidak dapat dibandingkan.";
+"Update check failed: %@" = "Pemeriksaan pembaruan gagal: %@";
+"GitHub's update-check limit was reached. Try again in an hour." = "Batas pemeriksaan pembaruan GitHub tercapai. Coba lagi dalam satu jam.";
+"Releases are not public, so updates cannot be checked." = "Rilis tidak bersifat publik, jadi pembaruan tidak dapat diperiksa.";
+"GitHub answered with HTTP %@." = "GitHub menjawab dengan HTTP %@.";
+"GitHub's answer could not be read." = "Jawaban GitHub tidak dapat dibaca.";
+"Could not reach GitHub (%@)." = "Tidak dapat menghubungi GitHub (%@).";
+"Diagnostics are already being exported." = "Diagnostik sedang diekspor.";
+"Exporting diagnostics…" = "Mengekspor diagnostik…";
+"Diagnostics saved: %@" = "Diagnostik disimpan: %@";
+"Diagnostics export failed: %@" = "Ekspor diagnostik gagal: %@";

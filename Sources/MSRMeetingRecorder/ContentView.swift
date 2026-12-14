@@ -130,6 +130,7 @@ struct ContentView: View {
             if let notice = viewModel.activityNotice {
                 activityBanner(notice)
             }
+            UpdateNoticeBanner(controller: viewModel.distribution)
         }
     }
 

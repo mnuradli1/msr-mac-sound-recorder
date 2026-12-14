@@ -391,3 +391,30 @@
 "Resume queue" = "Resume queue";
 "Run the paused transcriptions again after fixing billing" = "Run the paused transcriptions again after fixing billing";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry.";
+
+// MARK: - Update check and diagnostics (1.5)
+"Download" = "Download";
+"Release notes" = "Release notes";
+"Check for updates automatically" = "Check for updates automatically";
+"Current version: %@" = "Current version: %@";
+"Check now" = "Check now";
+"Updates" = "Updates";
+"When on, MSR asks GitHub for the latest release at most once a day at launch. Nothing about you or your recordings is sent. Off by default." = "When on, MSR asks GitHub for the latest release at most once a day at launch. Nothing about you or your recordings is sent. Off by default.";
+"Diagnostics" = "Diagnostics";
+"Diagnostics bundle" = "Diagnostics bundle";
+"Export Diagnostics…" = "Export Diagnostics…";
+"A zip for bug reports: versions, settings, setup health, transcription job states, crash logs and recent status messages. No audio, transcripts, summaries, recording titles or API keys." = "A zip for bug reports: versions, settings, setup health, transcription job states, crash logs and recent status messages. No audio, transcripts, summaries, recording titles or API keys.";
+"Checking for updates…" = "Checking for updates…";
+"MSR %@ is available (you have %@)." = "MSR %@ is available (you have %@).";
+"You're up to date (MSR %@)." = "You're up to date (MSR %@).";
+"The latest release is MSR %@; this build (%@) cannot be compared." = "The latest release is MSR %@; this build (%@) cannot be compared.";
+"Update check failed: %@" = "Update check failed: %@";
+"GitHub's update-check limit was reached. Try again in an hour." = "GitHub's update-check limit was reached. Try again in an hour.";
+"Releases are not public, so updates cannot be checked." = "Releases are not public, so updates cannot be checked.";
+"GitHub answered with HTTP %@." = "GitHub answered with HTTP %@.";
+"GitHub's answer could not be read." = "GitHub's answer could not be read.";
+"Could not reach GitHub (%@)." = "Could not reach GitHub (%@).";
+"Diagnostics are already being exported." = "Diagnostics are already being exported.";
+"Exporting diagnostics…" = "Exporting diagnostics…";
+"Diagnostics saved: %@" = "Diagnostics saved: %@";
+"Diagnostics export failed: %@" = "Diagnostics export failed: %@";
