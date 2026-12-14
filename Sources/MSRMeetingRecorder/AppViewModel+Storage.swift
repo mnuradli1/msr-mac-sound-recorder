@@ -84,7 +84,9 @@ extension AppViewModel {
     // MARK: Delete Audio, Keep Notes
 
     /// Why the audio of `recording` cannot be removed right now (`nil`: it can).
-    func audioRemovalBlockReason(for recording: RecordingItem) -> String? {
+    /// From memory by default (menus and buttons render with it); actions pass
+    /// `readingDisk: true` to also consult the job files on disk.
+    func audioRemovalBlockReason(for recording: RecordingItem, readingDisk: Bool = false) -> String? {
         guard canMutateRecordingLibrary else { return L("Finish the current recording task first.") }
         guard recording.hasAudio else { return audioRemovedMessage(for: recording) }
         let hasTranscriptText: Bool
@@ -96,7 +98,10 @@ extension AppViewModel {
         guard hasTranscriptText else {
             return L("The audio can only be removed from a recording that has a transcript.")
         }
-        if hasPendingTranscriptionReadingDiskIfNeeded(for: recording.id) {
+        let pending: Bool = readingDisk
+            ? hasPendingTranscriptionReadingDiskIfNeeded(for: recording.id)
+            : hasPendingTranscriptionInMemory(for: recording.id)
+        if pending {
             return L("Wait for the transcription to finish (or cancel it) before removing the audio.")
         }
         if summarizingRecordingIDs.contains(recording.id) {
@@ -114,7 +119,7 @@ extension AppViewModel {
     /// or says in the status bar why it is not possible.
     func requestDeleteAudio(_ recording: RecordingItem? = nil) {
         guard let target = recording ?? selectedRecording else { return }
-        if let reason = audioRemovalBlockReason(for: target) {
+        if let reason = audioRemovalBlockReason(for: target, readingDisk: true) {
             statusMessage = reason
             return
         }
@@ -138,7 +143,7 @@ extension AppViewModel {
     func confirmDeleteAudio() {
         guard let target = storage.pendingAudioRemoval else { return }
         storage.pendingAudioRemoval = nil
-        if let reason = audioRemovalBlockReason(for: target) {
+        if let reason = audioRemovalBlockReason(for: target, readingDisk: true) {
             reportLibraryOutcome(.failure(reason))
             return
         }
@@ -281,7 +286,7 @@ extension AppViewModel {
         for candidate in review.candidates where review.selectedIDs.contains(candidate.id) {
             guard let recording = recordings.first(where: { $0.id == candidate.id }),
                   !excluded.contains(recording.id),
-                  audioRemovalBlockReason(for: recording) == nil else {
+                  audioRemovalBlockReason(for: recording, readingDisk: true) == nil else {
                 skipped += 1
                 continue
             }

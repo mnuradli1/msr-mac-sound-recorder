@@ -419,3 +419,28 @@ struct WaveformCacheWriteReviewTests {
         model.notesSync.clearFolder(persist: false)
     }
 }
+
+/// 1.5 review, finding 9: menus and buttons decide from memory; only the
+/// action (request/confirm) reads job files on disk.
+@Suite("1.5 review: delete-audio render path", .serialized)
+@MainActor
+struct DeleteAudioRenderPathReviewTests {
+    @Test func renderPathIgnoresUnloadedJobFilesButTheActionDoesNot() throws {
+        let fixture = try StorageModelFixture()
+        let item = try fixture.addRecording(name: "Planning", transcript: "Speaker 1:\nPlan.")
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        let loaded = try #require(model.recordings.first { $0.id == item.id })
+        model.select(loaded)
+        // A queued job written by someone else, not loaded yet.
+        let job = TranscriptionJob.queue(recordingID: loaded.id, recordingName: loaded.displayName,
+                                         audioFileName: loaded.audioURL.lastPathComponent, provider: .elevenLabs)
+        try TranscriptionJobStore(folderURL: fixture.folder).save(job)
+        #expect(model.audioRemovalBlockReason(for: loaded) == nil)
+        #expect(model.canDeleteAudioOfSelection)
+        #expect(model.audioRemovalBlockReason(for: loaded, readingDisk: true) != nil)
+        model.requestDeleteAudio(loaded)
+        #expect(model.storage.pendingAudioRemoval == nil)
+        #expect(FileManager.default.fileExists(atPath: loaded.audioURL.path))
+    }
+}

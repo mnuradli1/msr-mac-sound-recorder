@@ -3974,6 +3974,13 @@ final class AppViewModel: ObservableObject {
     }
 
     /// `hasPendingTranscription(for:)` with the disk fallback, for actions.
+    /// `hasPendingTranscriptionReadingDiskIfNeeded` from the loaded jobs only (render paths).
+    func hasPendingTranscriptionInMemory(for recordingID: UUID) -> Bool {
+        if publishingRecordingID == recordingID { return true }
+        guard let job = job(for: recordingID) else { return false }
+        return job.status == .queued || job.status == .running
+    }
+
     func hasPendingTranscriptionReadingDiskIfNeeded(for recordingID: UUID) -> Bool {
         if publishingRecordingID == recordingID { return true }
         guard let job = jobReadingDiskIfNeeded(for: recordingID) else { return false }
