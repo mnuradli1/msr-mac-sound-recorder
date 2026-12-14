@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MSRCore
+import os
 
 public struct TimedAudioInput: Sendable {
     public var url: URL
@@ -14,13 +15,35 @@ public struct TimedAudioInput: Sendable {
 /// Builds the finished M4A from capture files or segments. `.standard` quality
 /// uses `AVAssetExportPresetAppleM4A` exactly as before 1.5; `.compact` and
 /// `.voice` encode the same composition (and mix) with `AVAssetWriter` at the
-/// quality's bit rate and channel count.
+/// quality's bit rate and channel count. When that encode fails, the file is
+/// exported once more on the `.standard` path (logged); the functions return
+/// the quality the written file actually has. Inputs are never removed here.
 public enum AudioTrackMixer {
-    public static func mixToSingleM4A(inputs: [URL], outputURL: URL, quality: RecordingQuality = .standard) async throws {
+    /// The `.compact`/`.voice` encoder; a parameter so tests can inject a failing one.
+    typealias QualityEncoder = @Sendable (AVAsset, AVAudioMix?, URL, RecordingQuality) async throws -> Void
+
+    static let defaultEncoder: QualityEncoder = { asset, mix, url, quality in
+        try await encode(asset, audioMix: mix, outputURL: url, quality: quality)
+    }
+
+    private static let logger = Logger(subsystem: "app.msr.MSRMeetingRecorder", category: "audio-encode")
+
+    @discardableResult
+    public static func mixToSingleM4A(inputs: [URL], outputURL: URL, quality: RecordingQuality = .standard) async throws -> RecordingQuality {
         try await mixToSingleM4A(inputs: inputs.map { TimedAudioInput(url: $0) }, outputURL: outputURL, quality: quality)
     }
 
-    public static func mixToSingleM4A(inputs: [TimedAudioInput], outputURL: URL, quality: RecordingQuality = .standard) async throws {
+    @discardableResult
+    public static func mixToSingleM4A(inputs: [TimedAudioInput], outputURL: URL, quality: RecordingQuality = .standard) async throws -> RecordingQuality {
+        try await mixToSingleM4A(inputs: inputs, outputURL: outputURL, quality: quality, encoder: defaultEncoder)
+    }
+
+    static func mixToSingleM4A(
+        inputs: [TimedAudioInput],
+        outputURL: URL,
+        quality: RecordingQuality,
+        encoder: QualityEncoder
+    ) async throws -> RecordingQuality {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
@@ -60,29 +83,20 @@ public enum AudioTrackMixer {
         }
 
         audioMix.inputParameters = inputParameters
-        if quality != .standard {
-            try await encode(composition, audioMix: audioMix, outputURL: outputURL, quality: quality)
-            return
-        }
-        guard let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
-            throw AudioTrackMixerError.exportSessionUnavailable
-        }
-        export.audioMix = audioMix
-        export.outputURL = outputURL
-        export.outputFileType = .m4a
-
-        await withCheckedContinuation { continuation in
-            export.exportAsynchronously {
-                continuation.resume()
-            }
-        }
-
-        if export.status != .completed {
-            throw AudioTrackMixerError.exportFailed(export.error?.localizedDescription ?? "Audio export failed.")
-        }
+        return try await write(composition, audioMix: audioMix, outputURL: outputURL, quality: quality, encoder: encoder)
     }
 
-    public static func concatenateToSingleM4A(inputs: [URL], outputURL: URL, quality: RecordingQuality = .standard) async throws {
+    @discardableResult
+    public static func concatenateToSingleM4A(inputs: [URL], outputURL: URL, quality: RecordingQuality = .standard) async throws -> RecordingQuality {
+        try await concatenateToSingleM4A(inputs: inputs, outputURL: outputURL, quality: quality, encoder: defaultEncoder)
+    }
+
+    static func concatenateToSingleM4A(
+        inputs: [URL],
+        outputURL: URL,
+        quality: RecordingQuality,
+        encoder: QualityEncoder
+    ) async throws -> RecordingQuality {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
@@ -117,13 +131,38 @@ public enum AudioTrackMixer {
             throw AudioTrackMixerError.noAudioTracks
         }
 
+        return try await write(composition, audioMix: nil, outputURL: outputURL, quality: quality, encoder: encoder)
+    }
+
+    /// `quality`'s encoder, or the `.standard` export; a failed `.compact`/`.voice`
+    /// encode falls back to `.standard` once. Returns the quality written.
+    private static func write(
+        _ composition: AVMutableComposition,
+        audioMix: AVAudioMix?,
+        outputURL: URL,
+        quality: RecordingQuality,
+        encoder: QualityEncoder
+    ) async throws -> RecordingQuality {
         if quality != .standard {
-            try await encode(composition, audioMix: nil, outputURL: outputURL, quality: quality)
-            return
+            do {
+                try await encoder(composition, audioMix, outputURL, quality)
+                return quality
+            } catch {
+                let reason = error.localizedDescription
+                logger.error("\(quality.rawValue, privacy: .public) encode failed (\(reason, privacy: .public)); exporting at standard quality")
+                try? FileManager.default.removeItem(at: outputURL)
+            }
         }
+        try await exportStandard(composition, audioMix: audioMix, outputURL: outputURL)
+        return .standard
+    }
+
+    /// `AVAssetExportPresetAppleM4A`, the pre-1.5 path.
+    private static func exportStandard(_ composition: AVMutableComposition, audioMix: AVAudioMix?, outputURL: URL) async throws {
         guard let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
             throw AudioTrackMixerError.exportSessionUnavailable
         }
+        if let audioMix { export.audioMix = audioMix }
         export.outputURL = outputURL
         export.outputFileType = .m4a
 

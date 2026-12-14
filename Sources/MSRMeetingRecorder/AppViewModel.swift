@@ -1888,9 +1888,14 @@ final class AppViewModel: ObservableObject {
                 finalTemporaryURL = onlySegment
             } else {
                 finalTemporaryURL = try makeFinalTemporaryAudioURL()
-                try await AudioTrackMixer.concatenateToSingleM4A(
-                    inputs: segmentURLs, outputURL: finalTemporaryURL,
-                    quality: currentSessionManifest?.effectiveRecordingQuality ?? settings.recordingQuality)
+                let requestedQuality: RecordingQuality = currentSessionManifest?.effectiveRecordingQuality ?? settings.recordingQuality
+                let writtenQuality: RecordingQuality = try await AudioTrackMixer.concatenateToSingleM4A(
+                    inputs: segmentURLs, outputURL: finalTemporaryURL, quality: requestedQuality)
+                // A failed compact/voice encode fell back to standard: the
+                // manifest (saved below) records what was actually written.
+                if writtenQuality != requestedQuality {
+                    currentSessionManifest?.recordingQuality = writtenQuality
+                }
             }
             // The same decode yields the review waveform, cached next to the
             // recording below so its first selection needs no analysis.
