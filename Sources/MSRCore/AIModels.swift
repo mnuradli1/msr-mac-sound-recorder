@@ -378,6 +378,57 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case notesSyncEnabled
         case notesSyncWhen
         case notesFileNameTemplate
+        /// 1.5 values older builds cannot decode (see `encode(to:)`).
+        case sortOrderExtended
+        case languageExtended
+    }
+
+    /// 1.4 decodes `sortOrder` and `language` strictly and resets every
+    /// setting when either holds an unknown value. Values added in 1.5 are
+    /// therefore written under `sortOrderExtended` / `languageExtended`, with
+    /// a value 1.4 understands in the legacy key; decoding prefers the extended key.
+    public static let legacySortOrders: Set<RecordingSortOrder> = [
+        .newest, .oldest, .nameAscending, .nameDescending, .durationLongest, .durationShortest
+    ]
+    public static let legacyLanguages: Set<AppLanguage> = [.system, .english, .indonesian]
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(provider, forKey: .provider)
+        try c.encodeIfPresent(recordingsFolderPath, forKey: .recordingsFolderPath)
+        try c.encodeIfPresent(recordingsFolderBookmark, forKey: .recordingsFolderBookmark)
+        try c.encode(preferredSource, forKey: .preferredSource)
+        try c.encodeIfPresent(microphoneDeviceID, forKey: .microphoneDeviceID)
+        let legacySort: RecordingSortOrder = Self.legacySortOrders.contains(sortOrder) ? sortOrder : .newest
+        try c.encode(legacySort, forKey: .sortOrder)
+        if legacySort != sortOrder { try c.encode(sortOrder, forKey: .sortOrderExtended) }
+        try c.encode(silenceThreshold, forKey: .silenceThreshold)
+        try c.encode(playbackSpeed, forKey: .playbackSpeed)
+        try c.encode(theme, forKey: .theme)
+        let legacyLanguage: AppLanguage = Self.legacyLanguages.contains(language) ? language : .system
+        try c.encode(legacyLanguage, forKey: .language)
+        if legacyLanguage != language { try c.encode(language, forKey: .languageExtended) }
+        try c.encode(compressUploads, forKey: .compressUploads)
+        try c.encode(autoTitle, forKey: .autoTitle)
+        try c.encode(autoTranscribe, forKey: .autoTranscribe)
+        try c.encode(autoSummarize, forKey: .autoSummarize)
+        try c.encode(summaryProvider, forKey: .summaryProvider)
+        try c.encode(transcriptionLanguage, forKey: .transcriptionLanguage)
+        try c.encode(rememberCredentials, forKey: .rememberCredentials)
+        try c.encode(showMenuBarControl, forKey: .showMenuBarControl)
+        try c.encode(showMenuBarTimer, forKey: .showMenuBarTimer)
+        try c.encode(globalShortcutEnabled, forKey: .globalShortcutEnabled)
+        try c.encode(localAPIEnabled, forKey: .localAPIEnabled)
+        try c.encode(windowWidth, forKey: .windowWidth)
+        try c.encode(windowHeight, forKey: .windowHeight)
+        try c.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+        try c.encode(automaticUpdateCheck, forKey: .automaticUpdateCheck)
+        try c.encodeIfPresent(audioRetentionDays, forKey: .audioRetentionDays)
+        try c.encode(excludedSystemAudioBundleIDs, forKey: .excludedSystemAudioBundleIDs)
+        try c.encode(recordingQuality, forKey: .recordingQuality)
+        try c.encode(notesSyncEnabled, forKey: .notesSyncEnabled)
+        try c.encode(notesSyncWhen, forKey: .notesSyncWhen)
+        try c.encode(notesFileNameTemplate, forKey: .notesFileNameTemplate)
     }
 
     public init(from decoder: Decoder) throws {
@@ -389,12 +440,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
         preferredSource = try c.decodeIfPresent(AudioSource.self, forKey: .preferredSource) ?? defaults.preferredSource
         microphoneDeviceID = try c.decodeIfPresent(String.self, forKey: .microphoneDeviceID)
         // `try?`: a sort order written by a newer build falls back instead of failing all settings.
-        sortOrder = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder)) ?? defaults.sortOrder
+        let extendedSort: RecordingSortOrder? = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrderExtended)) ?? nil
+        let legacySort: RecordingSortOrder? = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder)) ?? nil
+        sortOrder = extendedSort ?? legacySort ?? defaults.sortOrder
         silenceThreshold = try c.decodeIfPresent(Double.self, forKey: .silenceThreshold) ?? defaults.silenceThreshold
         playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? defaults.theme
         // `try?`: an unknown or malformed language falls back instead of failing all settings.
-        language = (try? c.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? defaults.language
+        let extendedLanguage: AppLanguage? = (try? c.decodeIfPresent(AppLanguage.self, forKey: .languageExtended)) ?? nil
+        let legacyLanguage: AppLanguage? = (try? c.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? nil
+        language = extendedLanguage ?? legacyLanguage ?? defaults.language
         compressUploads = try c.decodeIfPresent(Bool.self, forKey: .compressUploads) ?? defaults.compressUploads
         autoTitle = try c.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? defaults.autoTitle
         autoTranscribe = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribe) ?? defaults.autoTranscribe

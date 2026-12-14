@@ -117,3 +117,96 @@ struct EncodeFallbackTests {
         #expect(compact == .compact)
     }
 }
+
+/// Finding 5: settings written by 1.5 still decode in 1.4B, whose decoder
+/// (`git show fix/1.4B-record-freedom:Sources/MSRCore/AIModels.swift`) reads
+/// `provider`, `preferredSource`, `sortOrder`, `theme` and `language` strictly.
+@Suite("1.5 review: settings rollback")
+struct SettingsRollbackTests {
+    /// A strict replica of the 1.4B enums and decode calls (unknown keys ignored).
+    struct Legacy14Settings: Decodable {
+        enum Provider: String, Decodable { case elevenlabs, openai }
+        enum Source: String, Decodable { case microphone, system, micAndSystem }
+        enum Sort: String, Decodable { case newest, oldest, nameAscending, nameDescending, durationLongest, durationShortest }
+        enum Theme: String, Decodable { case system, light, dark }
+        enum Language: String, Decodable { case system, english, indonesian }
+        enum CodingKeys: String, CodingKey {
+            case provider, preferredSource, sortOrder, theme, language
+            case silenceThreshold, playbackSpeed, compressUploads, autoTitle, autoTranscribe, autoSummarize
+            case rememberCredentials, showMenuBarControl, showMenuBarTimer, globalShortcutEnabled
+            case localAPIEnabled, windowWidth, windowHeight, hasCompletedOnboarding
+        }
+        var sortOrder: Sort?
+        var language: Language?
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            _ = try c.decodeIfPresent(Provider.self, forKey: .provider)
+            _ = try c.decodeIfPresent(Source.self, forKey: .preferredSource)
+            sortOrder = try c.decodeIfPresent(Sort.self, forKey: .sortOrder)
+            _ = try c.decodeIfPresent(Theme.self, forKey: .theme)
+            language = try c.decodeIfPresent(Language.self, forKey: .language)
+            for key in [CodingKeys.silenceThreshold, .playbackSpeed, .windowWidth, .windowHeight] {
+                _ = try c.decodeIfPresent(Double.self, forKey: key)
+            }
+            for key in [CodingKeys.compressUploads, .autoTitle, .autoTranscribe, .autoSummarize, .rememberCredentials,
+                        .showMenuBarControl, .showMenuBarTimer, .globalShortcutEnabled, .localAPIEnabled, .hasCompletedOnboarding] {
+                _ = try c.decodeIfPresent(Bool.self, forKey: key)
+            }
+        }
+    }
+
+    @Test func everyNewOptionStillDecodesIn14B() throws {
+        for sort in RecordingSortOrder.allCases {
+            for language in AppLanguage.allCases {
+                var settings = AppSettings.default
+                settings.sortOrder = sort
+                settings.language = language
+                settings.recordingQuality = .voice
+                settings.notesSyncEnabled = true
+                settings.notesSyncWhen = NotesSyncTrigger.allCases.last ?? .summaryReady
+                settings.excludedSystemAudioBundleIDs = ["com.example.app"]
+                settings.audioRetentionDays = 30
+                settings.transcriptionLanguage = TranscriptionLanguage.allCases.last ?? .automatic
+                let data = try JSONEncoder().encode(settings)
+                let legacy = try JSONDecoder().decode(Legacy14Settings.self, from: data)
+                #expect(legacy.sortOrder?.rawValue == (AppSettings.legacySortOrders.contains(sort) ? sort.rawValue : "newest"))
+                #expect(legacy.language?.rawValue == (AppSettings.legacyLanguages.contains(language) ? language.rawValue : "system"))
+                // 1.5 reads its own value back from the extended key.
+                #expect(try JSONDecoder().decode(AppSettings.self, from: data) == settings)
+            }
+        }
+    }
+
+    @Test func legacyKeysOnlyEverHoldLegacyValues() throws {
+        var settings = AppSettings.default
+        settings.sortOrder = .sizeSmallest
+        settings.language = .german
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        #expect(object["sortOrder"] as? String == "newest")
+        #expect(object["sortOrderExtended"] as? String == "sizeSmallest")
+        #expect(object["language"] as? String == "system")
+        #expect(object["languageExtended"] as? String == "german")
+        // Legacy values write no extended key.
+        let plain = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings.default)) as? [String: Any])
+        #expect(plain["sortOrderExtended"] == nil && plain["languageExtended"] == nil)
+        // Settings re-saved by 1.4 (no extended key) fall back to the legacy value.
+        let fromLegacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"sortOrder":"oldest","language":"indonesian"}"#.utf8))
+        #expect(fromLegacy.sortOrder == .oldest && fromLegacy.language == .indonesian)
+    }
+
+    @Test func fullRoundTripKeepsEveryField() throws {
+        let settings = AppSettings(
+            provider: .openAI, recordingsFolderPath: "/tmp/x", recordingsFolderBookmark: Data([1, 2]),
+            preferredSource: .system, microphoneDeviceID: "mic", sortOrder: .sizeLargest, silenceThreshold: 0.2,
+            playbackSpeed: 1.5, theme: .dark, language: .malay, compressUploads: false, autoTitle: false,
+            autoTranscribe: true, autoSummarize: true, summaryProvider: .deepSeek,
+            transcriptionLanguage: TranscriptionLanguage.allCases.last ?? .automatic,
+            rememberCredentials: true, showMenuBarControl: false, showMenuBarTimer: false,
+            globalShortcutEnabled: false, localAPIEnabled: true, windowWidth: 900, windowHeight: 700,
+            hasCompletedOnboarding: true, automaticUpdateCheck: true, audioRetentionDays: 14,
+            excludedSystemAudioBundleIDs: ["a.b"], recordingQuality: .compact, notesSyncEnabled: true,
+            notesSyncWhen: NotesSyncTrigger.allCases.last ?? .summaryReady, notesFileNameTemplate: "{title}"
+        )
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)) == settings)
+    }
+}

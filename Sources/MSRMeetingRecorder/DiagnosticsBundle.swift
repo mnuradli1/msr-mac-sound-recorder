@@ -64,7 +64,8 @@ enum DiagnosticsBundle {
         "compressUploads", "autoTitle", "autoTranscribe", "autoSummarize", "summaryProvider",
         "transcriptionLanguage", "rememberCredentials", "showMenuBarControl", "showMenuBarTimer",
         "globalShortcutEnabled", "localAPIEnabled", "windowWidth", "windowHeight",
-        "hasCompletedOnboarding", "automaticUpdateCheck", "audioRetentionDays", "recordingQuality"
+        "hasCompletedOnboarding", "automaticUpdateCheck", "audioRetentionDays", "recordingQuality",
+        "sortOrderExtended", "languageExtended"
     ]
 
     /// Builds the archive and writes it atomically to `destination`.
