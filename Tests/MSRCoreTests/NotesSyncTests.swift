@@ -199,7 +199,8 @@ struct NotesSyncControllerTests {
                 debounceInterval: debounce,
                 retryInterval: .milliseconds(20),
                 timeZone: TimeZone(identifier: "Asia/Jakarta")!,
-                loadsSavedFolder: false
+                loadsSavedFolder: false,
+                missingGraceInterval: 0
             ))
             settings = AppSettings.default
             settings.notesSyncEnabled = true
@@ -334,7 +335,14 @@ struct NotesSyncControllerTests {
         await fixture.change(recording)
         try FileManager.default.removeItem(at: fixture.vault.appendingPathComponent("Sales.md"))
 
+        // The first miss only notes it (a delete-and-recreate must not detach);
+        // still missing at the next write: detached.
         try fixture.library.writeSummary("Two", for: recording)
+        await fixture.change(recording)
+        #expect(fixture.vaultFiles().isEmpty)
+        #expect(fixture.controller.record(for: recording.id)?.detached == false)
+        #expect(fixture.controller.record(for: recording.id)?.missingSince != nil)
+        try fixture.library.writeSummary("Two and a half", for: recording)
         await fixture.change(recording)
         #expect(fixture.vaultFiles().isEmpty)
         #expect(fixture.controller.record(for: recording.id)?.detached == true)

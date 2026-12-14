@@ -249,19 +249,31 @@ public struct NotesSyncRecord: Codable, Equatable, Sendable {
     /// The `(MSR update)` sibling written while the note has the user's edits.
     public var conflictRelativePath: String?
     public var conflictHash: String?
+    /// When a write first found the note missing (and no moved copy): the
+    /// note is detached only if it is still missing at a write at least
+    /// `NotesSyncPolicy.missingGraceInterval` later (a delete-and-recreate
+    /// by another app never detaches it).
+    public var missingSince: Date?
+    /// The user moved or renamed the note (found again by its `msr_id`):
+    /// MSR keeps that name and folder instead of renaming it to the template.
+    public var userPlaced: Bool?
 
     public init(
         relativePath: String,
         contentHash: String,
         detached: Bool = false,
         conflictRelativePath: String? = nil,
-        conflictHash: String? = nil
+        conflictHash: String? = nil,
+        missingSince: Date? = nil,
+        userPlaced: Bool? = nil
     ) {
         self.relativePath = relativePath
         self.contentHash = contentHash
         self.detached = detached
         self.conflictRelativePath = conflictRelativePath
         self.conflictHash = conflictHash
+        self.missingSince = missingSince
+        self.userPlaced = userPlaced
     }
 }
 
@@ -318,11 +330,23 @@ public enum NotesSyncDecision: Equatable, Sendable {
     case update(renameTo: String?)
     /// The user deleted the note: remember it, do not recreate it.
     case markDetached
+    /// The note is missing for the first time (or only briefly): remember
+    /// when, write nothing, decide at a later write.
+    case awaitMissing
     /// The user changed the note: leave it, write the `(MSR update)` sibling.
     case conflict
 }
 
 public enum NotesSyncPolicy {
+    /// How long a note must stay missing (across two writes) before it is detached.
+    public static let missingGraceInterval: TimeInterval = 30
+
+    /// Whether a note first seen missing at `missingSince` counts as deleted at `now`.
+    public static func missingConfirmed(since missingSince: Date?, now: Date, grace: TimeInterval = missingGraceInterval) -> Bool {
+        guard let missingSince else { return false }
+        return now.timeIntervalSince(missingSince) >= grace
+    }
+
     /// - Parameters:
     ///   - triggerMet: the recording has what the trigger needs (for `.manual`
     ///     and `.bulk`, a transcript or a summary).
@@ -337,7 +361,8 @@ public enum NotesSyncPolicy {
         record: NotesSyncRecord?,
         fileState: NotesFileState,
         newHash: String,
-        desiredFileName: String
+        desiredFileName: String,
+        missingConfirmed: Bool = true
     ) -> NotesSyncDecision {
         if mode == .automatic && !enabled { return .skip(.disabled) }
         if !triggerMet { return .skip(.notReady) }
@@ -348,7 +373,8 @@ public enum NotesSyncPolicy {
         }
         switch fileState {
         case .missing:
-            return mode == .manual ? .create : .markDetached
+            if mode == .manual { return .create }
+            return missingConfirmed ? .markDetached : .awaitMissing
         case .present(let hash) where hash != record.contentHash:
             // The user's version stays; a copy only when MSR has something new.
             return newHash == record.contentHash ? .skip(.upToDate) : .conflict

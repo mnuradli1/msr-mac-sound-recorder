@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import MSRCore
+@testable import MSRCore
 @testable import MSRServices
 @testable import MSRMeetingRecorder
 import AVFoundation
@@ -325,5 +325,133 @@ struct UpdateURLReviewTests {
             html: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases/tag/v1.6",
             dmg: "https://github.com/mnuradli1/msr-mac-sound-recorder/raw/main/MSR.dmg")
         #expect(info.dmgURL == nil)
+    }
+}
+
+/// Finding 7 / 13: a note the user moved or renamed is found again by its
+/// `msr_id`, a brief disappearance never detaches it, and new notes never
+/// replace an existing file.
+@Suite("1.5 review: notes re-attach")
+struct NotesReattachReviewTests {
+    final class Setup {
+        let root: URL
+        let vault: URL
+        let library: RecordingLibrary
+        var recording: RecordingItem
+
+        init() throws {
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("msr-notes-review-\(UUID().uuidString)")
+            vault = root.appendingPathComponent("Vault", isDirectory: true)
+            try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+            let libraryFolder = root.appendingPathComponent("Library", isDirectory: true)
+            library = RecordingLibrary(folderURL: libraryFolder)
+            try FileManager.default.createDirectory(at: libraryFolder, withIntermediateDirectories: true)
+            let capture = libraryFolder.appendingPathComponent("capture.m4a")
+            try Data(repeating: 7, count: 64).write(to: capture)
+            recording = try library.finishRecording(
+                temporaryAudioURL: capture, requestedName: "Roadmap", source: .microphone,
+                startedAt: Date(timeIntervalSince1970: 1_000), endedAt: Date(timeIntervalSince1970: 1_060))
+            recording = try library.writeSummary("Summary one", for: recording)
+        }
+
+        deinit {
+            MetadataIndex.drop(for: library.folderURL)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        func job(_ record: NotesSyncRecord?, now: Date = Date()) -> NotesWriteJob {
+            NotesWriteJob(recording: recording, folderURL: vault, mode: .automatic, enabled: true,
+                          trigger: .summaryReady, template: "{title}", record: record, otherFileNames: [],
+                          timeZone: TimeZone(identifier: "UTC")!, now: now)
+        }
+
+        func files() -> [String] {
+            let enumerator = FileManager.default.enumerator(atPath: vault.path)
+            return ((enumerator?.allObjects as? [String]) ?? []).filter { $0.hasSuffix(".md") }.sorted()
+        }
+    }
+
+    private func written(_ outcome: NotesWriteOutcome) -> NotesSyncRecord? {
+        switch outcome {
+        case .wrote(let record, _), .detached(let record), .noteMissing(let record), .conflict(let record, _, _, _): record
+        default: nil
+        }
+    }
+
+    @Test func movedIntoASubfolderIsReattachedWithoutDuplicates() throws {
+        let setup = try Setup()
+        let first = try #require(written(NotesWriter.perform(setup.job(nil))))
+        #expect(first.relativePath == "Roadmap.md")
+        let sub = setup.vault.appendingPathComponent("Meetings", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: setup.vault.appendingPathComponent("Roadmap.md"), to: sub.appendingPathComponent("Q3 Roadmap.md"))
+
+        setup.recording = try setup.library.writeSummary("Summary two", for: setup.recording)
+        let second = try #require(written(NotesWriter.perform(setup.job(first))))
+        #expect(!second.detached)
+        #expect(second.relativePath == "Meetings/Q3 Roadmap.md")
+        #expect(second.userPlaced == true)
+        #expect(setup.files() == ["Meetings/Q3 Roadmap.md"])
+        let text = try String(contentsOf: sub.appendingPathComponent("Q3 Roadmap.md"), encoding: .utf8)
+        #expect(text.contains("Summary two"))
+    }
+
+    @Test func editedAndRenamedNoteKeepsTheUsersText() throws {
+        let setup = try Setup()
+        let first = try #require(written(NotesWriter.perform(setup.job(nil))))
+        let original = try String(contentsOf: setup.vault.appendingPathComponent("Roadmap.md"), encoding: .utf8)
+        let edited = original + "\nMy own line\n"
+        try Data(edited.utf8).write(to: setup.vault.appendingPathComponent("Mine.md"))
+        try FileManager.default.removeItem(at: setup.vault.appendingPathComponent("Roadmap.md"))
+
+        setup.recording = try setup.library.writeSummary("Summary two", for: setup.recording)
+        let outcome = NotesWriter.perform(setup.job(first))
+        let record = try #require(written(outcome))
+        #expect(record.relativePath == "Mine.md" && !record.detached)
+        #expect(try String(contentsOf: setup.vault.appendingPathComponent("Mine.md"), encoding: .utf8) == edited)
+        #expect(setup.files().contains("Mine (MSR update).md"))
+    }
+
+    @Test func briefDisappearanceNeverDetaches() throws {
+        let setup = try Setup()
+        let start = Date()
+        let first = try #require(written(NotesWriter.perform(setup.job(nil, now: start))))
+        let noteURL = setup.vault.appendingPathComponent("Roadmap.md")
+        let bytes = try Data(contentsOf: noteURL)
+        try FileManager.default.removeItem(at: noteURL)
+
+        setup.recording = try setup.library.writeSummary("Summary two", for: setup.recording)
+        let missing = try #require(written(NotesWriter.perform(setup.job(first, now: start))))
+        #expect(!missing.detached && missing.missingSince != nil)
+        #expect(setup.files().isEmpty, "recreated while missing")
+        // Still missing within the grace period: still attached.
+        let early = try #require(written(NotesWriter.perform(setup.job(missing, now: start.addingTimeInterval(5)))))
+        #expect(!early.detached)
+        // The other app writes it back: attached, updated in place, no duplicate.
+        try bytes.write(to: noteURL)
+        let back = try #require(written(NotesWriter.perform(setup.job(early, now: start.addingTimeInterval(10)))))
+        #expect(!back.detached && back.missingSince == nil && back.relativePath == "Roadmap.md")
+        #expect(setup.files() == ["Roadmap.md"])
+        // Gone for longer than the grace period across two writes: detached.
+        try FileManager.default.removeItem(at: noteURL)
+        let again = try #require(written(NotesWriter.perform(setup.job(back, now: start.addingTimeInterval(20)))))
+        #expect(!again.detached)
+        let late = start.addingTimeInterval(20 + NotesSyncPolicy.missingGraceInterval)
+        let gone = try #require(written(NotesWriter.perform(setup.job(again, now: late))))
+        #expect(gone.detached)
+        #expect(setup.files().isEmpty)
+    }
+
+    @Test func exclusiveCreateNeverReplacesAFile() throws {
+        let setup = try Setup()
+        let existing = setup.vault.appendingPathComponent("Roadmap.md")
+        try Data("user file".utf8).write(to: existing)
+        let name = try NotesWriter.createExclusively(Data("new".utf8), preferred: "Roadmap.md", base: "Roadmap",
+                                                     in: setup.vault, fileManager: .default)
+        #expect(name == "Roadmap 2.md")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "user file")
+        #expect(!NotesWriter.isSameFile(existing, setup.vault.appendingPathComponent(name), fileManager: .default))
+        #expect(NotesWriter.isSameFile(existing, existing, fileManager: .default))
+        #expect(!setup.files().contains { $0.hasPrefix(".msr-note-") })
     }
 }

@@ -54,6 +54,8 @@ final class NotesSyncController: ObservableObject {
         var timeZone: TimeZone
         /// Reads the saved folder bookmark at init (off for scenario runs).
         var loadsSavedFolder: Bool
+        /// How long a missing note must stay missing (across two writes) before it is detached.
+        var missingGraceInterval: TimeInterval = NotesSyncPolicy.missingGraceInterval
 
         static let bookmarkDefaultsKey = "app.msr.notesFolderBookmark"
 
@@ -378,7 +380,8 @@ final class NotesSyncController: ObservableObject {
             template: settings.notesFileNameTemplate,
             record: records[id],
             otherFileNames: otherFileNames,
-            timeZone: configuration.timeZone
+            timeZone: configuration.timeZone,
+            missingGraceInterval: configuration.missingGraceInterval
         )
         let outcome: NotesWriteOutcome = await Task.detached(priority: .utility) { NotesWriter.perform(job) }.value
         apply(outcome, for: write, folder: folderURL)
@@ -399,7 +402,7 @@ final class NotesSyncController: ObservableObject {
             lastWrittenFileName = fileName
             wrote = true
             onEvent?(.wrote(recordingID: id, fileName: fileName, mode: write.mode))
-        case .detached(let record):
+        case .detached(let record), .noteMissing(let record):
             state[folder, id] = record
             saveState()
         case .conflict(let record, let fileName, let copyName, let firstTime):
@@ -489,6 +492,9 @@ struct NotesWriteJob: Sendable {
     /// Files other recordings' notes use: never taken over by this one.
     var otherFileNames: Set<String>
     var timeZone: TimeZone
+    var missingGraceInterval: TimeInterval = NotesSyncPolicy.missingGraceInterval
+    /// When the write runs (the missing-note grace period is measured against it).
+    var now = Date()
 }
 
 enum NotesWriteOutcome: Sendable {
@@ -498,13 +504,15 @@ enum NotesWriteOutcome: Sendable {
     case recordingGone
     case wrote(NotesSyncRecord, fileName: String)
     case detached(NotesSyncRecord)
+    /// The note is missing (first time or briefly): only the record changes.
+    case noteMissing(NotesSyncRecord)
     case conflict(NotesSyncRecord, fileName: String, copyName: String, firstTime: Bool)
     case failed(NotesSyncFailure)
 
     /// The writer looked at the folder and it was usable.
     var reachedFolder: Bool {
         switch self {
-        case .wrote, .detached, .conflict: true
+        case .wrote, .detached, .noteMissing, .conflict: true
         case .skipped(let reason, _): reason == .upToDate
         case .recordingGone, .failed: false
         }
@@ -542,13 +550,18 @@ enum NotesWriter {
 
         var record = job.record
         let base = NotesFileNameTemplate.resolve(job.template, title: recording.displayName, date: recording.startedAt, timeZone: job.timeZone)
-        let ownName: String? = record.flatMap { $0.detached ? nil : $0.relativePath.lowercased() }
+        let ownPath: String? = record.flatMap { $0.detached ? nil : $0.relativePath }
         let idLine = "msr_id: \(recording.id.uuidString)"
         // A file carrying this recording's msr_id is its own note (the map lost it).
         var adoptedName: String?
         let desiredName = NotesFileNameTemplate.uniqueFileName(base: base) { name in
-            // Case-insensitive: a case-only title change renames the note itself.
-            if name.lowercased() == ownName { return false }
+            if name == ownPath { return false }
+            // A case-only title change renames the note itself, but only where
+            // that name is the same file (case-insensitive volume): on a
+            // case-sensitive volume a case variant is someone else's file.
+            if let ownPath, name.lowercased() == ownPath.lowercased() {
+                return !isSameFile(folder.appendingPathComponent(name), folder.appendingPathComponent(ownPath), fileManager: fileManager)
+            }
             if job.otherFileNames.contains(name) || name == record?.conflictRelativePath { return true }
             let url = folder.appendingPathComponent(name)
             guard fileManager.fileExists(atPath: url.path) else { return false }
@@ -560,12 +573,25 @@ enum NotesWriter {
         }
 
         let fileState: NotesFileState
-        if let current = record, folderAvailable {
-            let url = folder.appendingPathComponent(current.relativePath)
+        if var current = record, folderAvailable {
+            var url = folder.appendingPathComponent(current.relativePath)
+            if !current.detached, !fileManager.fileExists(atPath: url.path),
+               let moved = findMovedNote(idLine: idLine, in: folder, excluding: job.otherFileNames.union([current.conflictRelativePath].compactMap { $0 }), fileManager: fileManager) {
+                // The user moved or renamed it (e.g. in Obsidian): re-attach, keep its place.
+                current.relativePath = moved
+                current.userPlaced = true
+                current.missingSince = nil
+                record = current
+                url = folder.appendingPathComponent(moved)
+            }
             if fileManager.fileExists(atPath: url.path) {
                 // Unreadable is not deleted: never detach on a read error.
                 guard let existing = try? Data(contentsOf: url) else {
                     return .failed(.writeFailed("\u{201C}\(current.relativePath)\u{201D} could not be read."))
+                }
+                if current.missingSince != nil {
+                    current.missingSince = nil
+                    record = current
                 }
                 fileState = .present(hash: MeetingNotesDocument.sha256(existing))
             } else {
@@ -590,7 +616,9 @@ enum NotesWriter {
             record: record,
             fileState: fileState,
             newHash: newHash,
-            desiredFileName: desiredName
+            // A note the user moved or renamed keeps its name and folder.
+            desiredFileName: record?.userPlaced == true ? (record?.relativePath ?? desiredName) : desiredName,
+            missingConfirmed: NotesSyncPolicy.missingConfirmed(since: record?.missingSince, now: job.now, grace: job.missingGraceInterval)
         )
         do {
             switch decision {
@@ -602,15 +630,22 @@ enum NotesWriter {
             case .folderUnavailable:
                 return .failed(.folderUnavailable(folder.lastPathComponent))
             case .create:
-                try data.write(to: folder.appendingPathComponent(desiredName), options: .atomic)
-                return .wrote(NotesSyncRecord(relativePath: desiredName, contentHash: newHash), fileName: desiredName)
+                // Exclusive: a file that appeared after the name was chosen is never replaced.
+                let created = try createExclusively(data, preferred: desiredName, base: base, in: folder, fileManager: fileManager)
+                return .wrote(NotesSyncRecord(relativePath: created, contentHash: newHash), fileName: created)
             case .update(let renameTo):
                 var updated = record ?? NotesSyncRecord(relativePath: desiredName, contentHash: newHash)
                 if let renameTo {
                     // rename(2): atomic, and handles case-only renames.
                     let source = folder.appendingPathComponent(updated.relativePath).path
                     let destination = folder.appendingPathComponent(renameTo).path
-                    if Darwin.rename(source, destination) != 0 {
+                    // A case-only rename of the same file may replace "itself";
+                    // any other rename never replaces an existing file.
+                    let caseOnly = renameTo.lowercased() == updated.relativePath.lowercased()
+                    let result: Int32 = caseOnly
+                        ? Darwin.rename(source, destination)
+                        : renamex_np(source, destination, UInt32(RENAME_EXCL))
+                    if result != 0 {
                         throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: destination])
                     }
                     updated.relativePath = renameTo
@@ -623,7 +658,12 @@ enum NotesWriter {
             case .markDetached:
                 var updated = record ?? NotesSyncRecord(relativePath: desiredName, contentHash: newHash)
                 updated.detached = true
+                updated.missingSince = nil
                 return .detached(updated)
+            case .awaitMissing:
+                guard var updated = record else { return .skipped(.notReady, fileName: nil) }
+                if updated.missingSince == nil { updated.missingSince = job.now }
+                return .noteMissing(updated)
             case .conflict:
                 guard var updated = record else { return .skipped(.upToDate, fileName: nil) }
                 let firstTime = updated.conflictRelativePath == nil
@@ -646,6 +686,71 @@ enum NotesWriter {
             let stillThere = fileManager.fileExists(atPath: folder.path)
             return .failed(stillThere ? .writeFailed(error.localizedDescription) : .folderUnavailable(folder.lastPathComponent))
         }
+    }
+
+    /// The note carrying `idLine` in its front matter, as a path relative to
+    /// `folder`: the top level and one level of subfolders, hidden entries
+    /// and `(MSR update)` copies skipped, at most 2,000 Markdown files read.
+    nonisolated static func findMovedNote(idLine: String, in folder: URL, excluding: Set<String>, fileManager: FileManager) -> String? {
+        var budget = 2_000
+        var subfolders: [String] = []
+        func scan(_ relativeDirectory: String) -> String? {
+            let directory = relativeDirectory.isEmpty ? folder : folder.appendingPathComponent(relativeDirectory, isDirectory: true)
+            guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return nil }
+            for name in names.sorted() where !name.hasPrefix(".") {
+                let relative = relativeDirectory.isEmpty ? name : relativeDirectory + "/" + name
+                var isDirectory: ObjCBool = false
+                guard fileManager.fileExists(atPath: directory.appendingPathComponent(name).path, isDirectory: &isDirectory) else { continue }
+                if isDirectory.boolValue {
+                    if relativeDirectory.isEmpty { subfolders.append(relative) }
+                    continue
+                }
+                guard name.lowercased().hasSuffix(".md"), !name.contains("(MSR update)"), !excluding.contains(relative) else { continue }
+                guard budget > 0 else { return nil }
+                budget -= 1
+                if frontMatter(of: directory.appendingPathComponent(name)).contains(idLine) { return relative }
+            }
+            return nil
+        }
+        if let found = scan("") { return found }
+        for subfolder in subfolders {
+            if let found = scan(subfolder) { return found }
+            if budget <= 0 { break }
+        }
+        return nil
+    }
+
+    /// Whether two paths name the same file (same volume and file number).
+    nonisolated static func isSameFile(_ a: URL, _ b: URL, fileManager: FileManager) -> Bool {
+        guard let first = try? fileManager.attributesOfItem(atPath: a.path),
+              let second = try? fileManager.attributesOfItem(atPath: b.path) else { return false }
+        let firstNumber = first[.systemFileNumber] as? NSNumber
+        let secondNumber = second[.systemFileNumber] as? NSNumber
+        let firstVolume = first[.systemNumber] as? NSNumber
+        let secondVolume = second[.systemNumber] as? NSNumber
+        return firstNumber != nil && firstNumber == secondNumber && firstVolume == secondVolume
+    }
+
+    /// Writes a new note without ever replacing a file: a synced temporary
+    /// file renamed with `RENAME_EXCL`. When `preferred` was taken meanwhile,
+    /// the next free `base N.md` is used. Returns the name written.
+    nonisolated static func createExclusively(_ data: Data, preferred: String, base: String, in folder: URL, fileManager: FileManager) throws -> String {
+        let temporary = folder.appendingPathComponent(".msr-note-\(UUID().uuidString).tmp")
+        try data.write(to: temporary)
+        defer { try? fileManager.removeItem(at: temporary) }
+        var tried: Set<String> = []
+        var name = preferred
+        for _ in 0..<20 {
+            if renamex_np(temporary.path, folder.appendingPathComponent(name).path, UInt32(RENAME_EXCL)) == 0 {
+                return name
+            }
+            guard errno == EEXIST else { break }
+            tried.insert(name)
+            name = NotesFileNameTemplate.uniqueFileName(base: base) { candidate in
+                tried.contains(candidate) || fileManager.fileExists(atPath: folder.appendingPathComponent(candidate).path)
+            }
+        }
+        throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: folder.appendingPathComponent(name).path])
     }
 
     /// The first 2 KB of `url` (enough for the front matter).
