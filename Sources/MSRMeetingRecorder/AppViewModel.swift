@@ -1419,6 +1419,7 @@ final class AppViewModel: ObservableObject {
                 stoppedByPolicy = true
                 break
             }
+            distribution.noteImportedFile(url)
             statusMessage = "Importing \(url.lastPathComponent)"
             do {
                 let duration = try await audioDuration(for: url)

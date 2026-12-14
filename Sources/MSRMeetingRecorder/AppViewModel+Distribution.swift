@@ -161,12 +161,25 @@ extension AppViewModel {
         }
     }
 
+    /// The notes folder (an Obsidian vault) by name and full path.
+    private var notesFolderTerms: [String] {
+        guard let folder = notesSync.folderURL else { return [] }
+        return [folder.lastPathComponent, folder.path]
+    }
+
     /// Captures what the bundle reports, on the main actor, from memory only.
     func diagnosticsInput(crashLogFolder: URL, now: Date = Date()) -> DiagnosticsInput {
         // Titles seen earlier in this run too (renamed or deleted since).
         var terms: [String] = Array(distribution.seenRecordingTerms)
+        let template = settings.notesFileNameTemplate
         let recordingEntries: [DiagnosticsInput.Recording] = recordings.map { recording in
             terms.append(contentsOf: DistributionController.sensitiveTerms(for: recording))
+            // The note file name (template applied, cut to 120 characters).
+            terms.append(NotesFileNameTemplate.resolve(template, title: recording.displayName, date: recording.startedAt))
+            if let path = notesSync.record(for: recording.id)?.relativePath {
+                terms.append((path as NSString).lastPathComponent)
+                terms.append(((path as NSString).lastPathComponent as NSString).deletingPathExtension)
+            }
             let facts = recordingRowFacts[recording.id]
             return DiagnosticsInput.Recording(
                 id: recording.id,
@@ -210,7 +223,8 @@ extension AppViewModel {
             jobs: transcriptionJobs,
             recordings: recordingEntries,
             statusMessages: distribution.statusLog.entries,
-            sensitiveTerms: terms,
+            sensitiveTerms: terms + notesFolderTerms,
+            sensitiveFolders: [recordingsFolderURL.path, settings.recordingsFolderPath, notesSync.folderURL?.path].compactMap { $0 },
             crashLogFolder: crashLogFolder,
             homeDirectory: NSHomeDirectory()
         )

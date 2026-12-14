@@ -48,6 +48,8 @@ struct DiagnosticsInput: Sendable {
     var statusMessages: [StatusMessageLog.Entry]
     /// Recording titles, file names and storage names to scrub from every text.
     var sensitiveTerms: [String]
+    /// Absolute folder paths (recordings, notes) reduced to `<path>/<name>` everywhere.
+    var sensitiveFolders: [String] = []
     var crashLogFolder: URL
     var homeDirectory: String
 }
@@ -89,7 +91,7 @@ enum DiagnosticsBundle {
     }
 
     nonisolated static func makeEntries(_ input: DiagnosticsInput) -> [(name: String, data: Data)] {
-        let scrub = Scrubber(terms: input.sensitiveTerms, home: input.homeDirectory)
+        let scrub = Scrubber(terms: input.sensitiveTerms, folders: input.sensitiveFolders, home: input.homeDirectory)
         var entries: [(name: String, data: Data)] = [
             ("summary.json", json(summary(input, scrub: scrub))),
             ("setup-health.json", json(setupHealth(input, scrub: scrub))),
@@ -99,7 +101,8 @@ enum DiagnosticsBundle {
         ]
         for log in crashLogs(in: input.crashLogFolder) {
             let text = String(decoding: log.data, as: UTF8.self)
-            entries.append(("crash-logs/\(log.name)", Data(scrub(text).utf8)))
+            // Old logs may quote titles that no longer exist: quoted text goes too.
+            entries.append(("crash-logs/\(log.name)", Data(scrub.logLine(text).utf8)))
         }
         return entries
     }
@@ -115,15 +118,22 @@ enum DiagnosticsBundle {
 
     private struct Scrubber: Sendable {
         let terms: [String]
+        let folders: [String]
         let home: String
 
-        init(terms: [String], home: String) {
-            self.terms = DiagnosticsRedactor.normalizedTerms(terms)
+        init(terms: [String], folders: [String], home: String) {
+            self.terms = DiagnosticsRedactor.normalizedTerms(DiagnosticsRedactor.expandedTerms(terms))
+            self.folders = folders
             self.home = home
         }
 
         func callAsFunction(_ value: String) -> String {
-            DiagnosticsRedactor.redact(value, terms: terms, homeDirectory: home)
+            DiagnosticsRedactor.redact(value, terms: terms, folders: folders, homeDirectory: home)
+        }
+
+        /// Status and crash-log text: also every quoted string.
+        func logLine(_ value: String) -> String {
+            DiagnosticsRedactor.redactQuoted(callAsFunction(value))
         }
     }
 
@@ -242,7 +252,7 @@ enum DiagnosticsBundle {
     }
 
     private nonisolated static func statusMessages(_ input: DiagnosticsInput, scrub: Scrubber) -> [[String: Any]] {
-        input.statusMessages.map { ["at": iso($0.date), "message": scrub($0.message)] }
+        input.statusMessages.map { ["at": iso($0.date), "message": scrub.logLine($0.message)] }
     }
 
     /// The newest `maxCrashLogs` `.log` files, each cut to `maxCrashLogBytes`.

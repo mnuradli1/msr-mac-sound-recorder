@@ -115,10 +115,22 @@ final class DistributionController: ObservableObject {
         }
     }
 
-    /// A recording's title, storage name and audio file name (with and without extension).
+    /// A recording's title, storage name, audio file name (with and without
+    /// extension), and its speakers' labels and display names.
     nonisolated static func sensitiveTerms(for recording: RecordingItem) -> [String] {
         let audio = recording.metadata.audioFileName
-        return [recording.displayName, recording.storageBaseName, audio, (audio as NSString).deletingPathExtension]
+        var terms: [String] = [recording.displayName, recording.storageBaseName, audio, (audio as NSString).deletingPathExtension]
+        for (label, name) in recording.speakerNames {
+            terms.append(label)
+            terms.append(name)
+        }
+        return terms
+    }
+
+    /// An imported file's name (with and without extension), kept for this
+    /// session: the status log names it before (or without) a recording.
+    func noteImportedFile(_ url: URL) {
+        seenRecordingTerms.formUnion([url.lastPathComponent, url.deletingPathExtension().lastPathComponent])
     }
 
     func recordStatus(_ message: String) {

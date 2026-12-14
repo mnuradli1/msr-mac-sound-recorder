@@ -210,3 +210,77 @@ struct SettingsRollbackTests {
         #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)) == settings)
     }
 }
+
+/// Finding 4: the diagnostics bundle scrubs speaker names, imported file
+/// names, the notes folder, folders outside `~`, truncated note names, old
+/// crash-log titles and more secret shapes.
+@Suite("1.5 review: diagnostics privacy")
+struct DiagnosticsPrivacyReviewTests {
+    @Test func syntheticStatusLogLeaksAreScrubbed() throws {
+        let home = "/Users/tester"
+        let longTitle = "Quarterly planning with the Northwind leadership team about renewals and the confidential acquisition of Contoso Ltd next spring"
+        let truncated = NotesFileNameTemplate.sanitize(longTitle)
+        #expect(truncated != longTitle)
+        let elevenKey = "0123456789abcdef0123456789abcdef"
+        let storageKey = "recording-6f1c2a8e4b3d4e5f9a1b2c3d4e5f6a01"
+        let leaks: [String] = [
+            "Speaker renamed to Dr. Henrietta Quill",
+            "Speaker label Boardroom Mic B",
+            "Importing secret-merger-call.wav",
+            "Notes folder /Volumes/Work/Acme Vault/Meetings ready",
+            "Wrote note \(truncated).md",
+            "Library at /Volumes/External/Client X Recordings",
+            #"request {"api_key":"abcd1234secret","model":"x"}"#,
+            "header xi-api-key: zyxw9876",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc",
+            "key sk-proj-AbCdEfGhIjKlMnOp",
+            "eleven \(elevenKey) rejected",
+            "Saved “Old Title Nobody Knows”",
+            "storage \(storageKey) ok"
+        ]
+        let crashFolder = FileManager.default.temporaryDirectory.appendingPathComponent("msr-crash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: crashFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: crashFolder) }
+        try Data("Could not save “Deleted Secret Meeting”\nDr. Henrietta Quill\n".utf8)
+            .write(to: crashFolder.appendingPathComponent("old.log"))
+
+        let input = DiagnosticsInput(
+            generatedAt: Date(),
+            app: DiagnosticsInput.App(version: "1.5", build: nil, commit: nil),
+            settingsJSON: Data(#"{"recordingsFolderPath":"/Volumes/External/Client X Recordings"}"#.utf8),
+            credentialsAvailable: [:],
+            sessionState: "idle",
+            networkAvailable: true,
+            setupHealth: [],
+            jobs: [],
+            recordings: [],
+            statusMessages: leaks.map { StatusMessageLog.Entry(date: Date(), message: $0) },
+            sensitiveTerms: [longTitle, "Dr. Henrietta Quill", "Boardroom Mic B", "secret-merger-call.wav",
+                             "secret-merger-call", "Acme Vault", "/Volumes/Work/Acme Vault", storageKey],
+            sensitiveFolders: ["/Volumes/External/Client X Recordings", "/Volumes/Work/Acme Vault"],
+            crashLogFolder: crashFolder,
+            homeDirectory: home
+        )
+        let entries = DiagnosticsBundle.makeEntries(input)
+        let text = entries.map { String(decoding: $0.data, as: UTF8.self) }.joined(separator: "\n")
+        for leak in ["Henrietta", "Boardroom", "secret-merger", "Acme", "Volumes", "Northwind",
+                     "abcd1234secret", "zyxw9876", "eyJhbGci", "sk-proj", elevenKey, "Old Title", "Deleted Secret"] {
+            #expect(!text.contains(leak), "leaked \(leak)")
+        }
+        // A folder outside `~` keeps only its last component; a vault named by a term is hidden.
+        #expect(text.contains("<path>/Client X Recordings"))
+        #expect(text.contains("<path>/[recording]/Meetings"))
+    }
+
+    @Test func hexRuleSparesStorageKeys() {
+        let value = DiagnosticsRedactor.redactSecrets("recording-6f1c2a8e4b3d4e5f9a1b2c3d4e5f6a01 and 6F1C2A8E4B3D4E5F9A1B2C3D4E5F6A01")
+        #expect(value == "recording-6f1c2a8e4b3d4e5f9a1b2c3d4e5f6a01 and [REDACTED]")
+    }
+
+    @Test func folderOutsideHomeKeepsOnlyItsName() {
+        let value = DiagnosticsRedactor.redactFolders("at /Volumes/Data/MSR Recordings/x.m4a", folders: ["/Volumes/Data/MSR Recordings/"])
+        #expect(value == "at <path>/MSR Recordings/x.m4a")
+        let named = DiagnosticsRedactor.redactFolders("at /Volumes/Data/Acme", folders: ["/Volumes/Data/Acme"], terms: ["Acme"])
+        #expect(named == "at <path>/[recording]")
+    }
+}

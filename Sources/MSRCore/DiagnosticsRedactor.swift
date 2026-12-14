@@ -9,6 +9,8 @@ import Foundation
 ///   the account name anywhere else becomes `[user]`.
 /// - `redactTerms`: literal, case-insensitive removal of known sensitive
 ///   strings (recording titles and file names), longest first.
+/// - `redactFolders`: known folders (recordings, notes) reduced to
+///   `<path>/<last component>`; `redactQuoted`: quoted strings in log lines.
 public enum DiagnosticsRedactor {
     public static let secretPlaceholder = "[REDACTED]"
     public static let recordingPlaceholder = "[recording]"
@@ -17,10 +19,25 @@ public enum DiagnosticsRedactor {
     // Pattern strings (compiled per call): keeps the statics plainly
     // `Sendable` for the Swift 6.0 checker on every SDK.
     private static let secretPatterns: [String] = [
+        // JSON-style `"api_key":"…"`, `"xi-api-key": "…"`, `"authorization":"…"`.
+        #"(?i)"(api[_ -]?key|xi-api-key|access[_-]?token|token|secret|authorization)"\s*:\s*"[^"]*""#,
         #"(?i)bearer\s+[a-z0-9._~+/=-]+"#,
+        // `Authorization: Basic …` and whatever is left after the bearer rule.
+        #"(?i)authorization\s*[:=]\s*[^\n,;]+"#,
         #"(?i)(api[_ -]?key|token|xi-api-key)\s*[:=]\s*[^\s,;]+"#,
-        #"\bsk[-_][A-Za-z0-9_-]{8,}\b"#
+        #"\bsk[-_][A-Za-z0-9_-]{8,}\b"#,
+        // 32 hex digits (ElevenLabs keys); `recording-<32 hex>` storage keys are not secrets.
+        #"(?<![A-Za-z0-9-])[0-9a-fA-F]{32}(?![A-Za-z0-9])"#
     ]
+
+    /// Text in double quotes (“…” or "…") on one line: status and crash-log
+    /// lines quote titles and file names, including ones no longer known.
+    private static let quotedPatterns: [String] = [
+        #"“[^”\n]{1,300}”"#,
+        #""[^"\n]{1,300}""#
+    ]
+
+    public static let pathPlaceholder = "<path>"
 
     private static let userPathPattern = #"/Users/[^/\s"',;:]+"#
 
@@ -62,12 +79,51 @@ public enum DiagnosticsRedactor {
         }
     }
 
-    /// Secrets, then paths, then the sensitive terms.
-    public static func redact(_ value: String, terms: [String] = [], homeDirectory: String = NSHomeDirectory()) -> String {
+    /// Secrets, then known folders, then the sensitive terms, then paths.
+    public static func redact(
+        _ value: String,
+        terms: [String] = [],
+        folders: [String] = [],
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String {
         let withoutSecrets = redactSecrets(value)
+        let withoutFolders = redactFolders(withoutSecrets, folders: folders, terms: terms)
         // Terms before paths: a title can be part of a file path.
-        let withoutTerms = redactTerms(withoutSecrets, terms: terms)
+        let withoutTerms = redactTerms(withoutFolders, terms: terms)
         return redactPaths(withoutTerms, homeDirectory: homeDirectory)
+    }
+
+    /// Each known folder's absolute path (inside `~` or not) becomes
+    /// `<path>/<last component>`, or `<path>/[recording]` when that last
+    /// component is itself a sensitive term. Longest path first.
+    public static func redactFolders(_ value: String, folders: [String], terms: [String] = []) -> String {
+        let lowered = Set(normalizedTerms(terms).map { $0.lowercased() })
+        let paths = folders
+            .map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 }
+            .filter { $0.hasPrefix("/") && $0.count > 1 }
+            .sorted { $0.count > $1.count }
+        return paths.reduce(value) { partial, path in
+            let last = (path as NSString).lastPathComponent
+            let shown = lowered.contains(last.lowercased()) ? recordingPlaceholder : last
+            return partial.replacingOccurrences(of: path, with: "\(pathPlaceholder)/\(shown)")
+        }
+    }
+
+    /// Replaces the content of every double-quoted string with `[recording]`.
+    public static func redactQuoted(_ value: String) -> String {
+        let curly = replacing(quotedPatterns[0], in: value, with: "“\(recordingPlaceholder)”")
+        return replacing(quotedPatterns[1], in: curly, with: "\"\(recordingPlaceholder)\"")
+    }
+
+    /// The term list plus the forms a note file name takes: the title cut
+    /// like `NotesFileNameTemplate.sanitize` (120 characters).
+    public static func expandedTerms(_ terms: [String]) -> [String] {
+        var result = terms
+        for term in terms where term.count >= 3 {
+            let cut = NotesFileNameTemplate.sanitize(term)
+            if cut != term, cut != NotesFileNameTemplate.fallbackName { result.append(cut) }
+        }
+        return result
     }
 
     /// Unique, trimmed terms of at least three characters, longest first.
