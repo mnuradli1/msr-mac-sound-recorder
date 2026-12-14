@@ -78,7 +78,7 @@ extension AppViewModel {
         guard let current = recordings.first(where: { $0.id == recording.id }) else {
             return
         }
-        applyUpdatedRecording(current, ownWrites: [current.waveformURL])
+        applyWaveformCacheWrite(current)
     }
 
     // MARK: Delete Audio, Keep Notes

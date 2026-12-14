@@ -385,3 +385,37 @@ private final class StorageModelFixture {
         }
     }
 }
+
+/// 1.5 review, finding 8: writing the waveform cache (selecting a recording
+/// does) refreshes sizes only: no `recordings` republish, no note write.
+@Suite("1.5 review: waveform cache write", .serialized)
+@MainActor
+struct WaveformCacheWriteReviewTests {
+    @Test func waveformWriteNeitherRepublishesNorSchedulesANote() throws {
+        let fixture = try StorageModelFixture()
+        let item = try fixture.addRecording(name: "Planning", transcript: "Speaker 1:\nPlan.")
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        let loaded = try #require(model.recordings.first { $0.id == item.id })
+        let vault = fixture.folder.appendingPathComponent("Vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        model.settings.notesSyncEnabled = true
+        model.notesSync.setFolder(vault, persist: false)
+        #expect(model.notesSync.isIdle)
+
+        var republished = 0
+        let observation = model.$recordings.dropFirst().sink { _ in republished += 1 }
+        try RecordingLibrary(folderURL: fixture.folder).storeWaveformCache([0.1, 0.2], for: loaded)
+        model.noteWaveformStored(for: loaded)
+        observation.cancel()
+        #expect(republished == 0)
+        #expect(model.notesSync.isIdle, "a note write was scheduled for a waveform-only change")
+        #expect((model.storageFacts(for: loaded)?.totalBytes ?? 0) > 0)
+
+        // A real change still reaches the notes hook (the check is not vacuous).
+        model.notesSyncRecordingChanged(loaded)
+        #expect(!model.notesSync.isIdle)
+        // No folder: the pending write ends without writing anything anywhere.
+        model.notesSync.clearFolder(persist: false)
+    }
+}

@@ -1050,6 +1050,16 @@ final class AppViewModel: ObservableObject {
         noteOwnLibraryWrites(ownWrites)
     }
 
+    /// The waveform cache of `recording` was written (selecting a recording
+    /// does that): only its sizes change. The recording, its search document
+    /// and its note are unchanged, so `recordings` is not republished and no
+    /// notes-folder write is scheduled.
+    func applyWaveformCacheWrite(_ recording: RecordingItem) {
+        libraryMutationCounter += 1
+        recordingRowFacts[recording.id] = LibraryLoader.rowFacts(for: recording, listing: nil)
+        noteOwnLibraryWrites([recording.waveformURL])
+    }
+
     func clearRecordingSearch() {
         recordingSearchQuery = ""
         scheduleRecordingSearch()
