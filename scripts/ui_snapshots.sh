@@ -6,7 +6,8 @@
 #   shot    any of the names listed in SHOTS below (default: all)
 #
 # Environment:
-#   MSR_UI_FIXTURE      fixture folder (default: the make_ui_fixture.sh default)
+#   MSR_UI_FIXTURE      fixture folder (default: a fresh temp folder per run, removed
+#                       afterwards, so parallel runs never share or wipe one)
 #   MSR_UI_OUT_DIR      output folder (default: <repo>/artifacts)
 #   MSR_UI_SKIP_BUILD   set to skip `swift build`
 #
@@ -19,8 +20,13 @@ PREFIX="${1:?usage: scripts/ui_snapshots.sh <prefix> [shot ...]}"
 shift || true
 
 TMP_ROOT="${TMPDIR:-/tmp}"
-DEFAULT_FIXTURE="${TMP_ROOT%/}/msr-ui-fixture"
-FIXTURE="${MSR_UI_FIXTURE:-$DEFAULT_FIXTURE}"
+if [[ -n "${MSR_UI_FIXTURE:-}" ]]; then
+  FIXTURE="$MSR_UI_FIXTURE"
+else
+  WORK="$(mktemp -d "${TMP_ROOT%/}/msr-ui-snapshots.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  FIXTURE="$WORK/fixture"
+fi
 EMPTY_FIXTURE="${FIXTURE%/}-empty"
 OUT_DIR="${MSR_UI_OUT_DIR:-$ROOT_DIR/artifacts}"
 mkdir -p "$OUT_DIR" "$EMPTY_FIXTURE"

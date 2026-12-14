@@ -143,7 +143,7 @@ The app reads a few environment variables for scripted verification; none of the
 | `MSR_UI_SNAPSHOT_PATH` | Render the main window (or `MSR_UI_SNAPSHOT_WINDOW=settings` / `quick` for the menu-bar panel, `MSR_UI_SNAPSHOT_QUICK_RECORDING=<seconds>` to capture it while recording, `MSR_UI_SNAPSHOT_ONBOARDING=1` with `MSR_UI_SNAPSHOT_ONBOARDING_STEP=1..4` for the first-run sheet) to a PNG and quit; see `scripts/ui_snapshots.sh` for the state variables (`TAB`, `SELECT`, `APPEARANCE`, `SIZE`, …). |
 | `MSR_UI_SNAPSHOT_SPEAKER_POPOVER` | With the snapshot hook: open the speaker-name popover of that transcript block (0-based) in Notes → Read; `MSR_UI_SNAPSHOT_SPEAKER_DRAFT` prefills its field. Nothing is renamed on disk. |
 
-`scripts/make_ui_fixture.sh` builds a synthetic library (speech from `say`) for snapshots, by default in `${TMPDIR:-/tmp}/msr-ui-fixture`; `scripts/ui_snapshots.sh` writes PNGs to `artifacts/` (override with `MSR_UI_FIXTURE` / `MSR_UI_OUT_DIR`). An exported API key is used before the Keychain, so these runs never trigger a Keychain prompt.
+`scripts/make_ui_fixture.sh` builds a synthetic library (speech from `say`) for snapshots, by default in `${TMPDIR:-/tmp}/msr-ui-fixture`; `scripts/ui_snapshots.sh` writes PNGs to `artifacts/` (override with `MSR_UI_FIXTURE` / `MSR_UI_OUT_DIR`). `scripts/ui_snapshots.sh`, `scripts/ui_walkthrough.sh` and `scripts/soak_test.sh` build their fixture in a fresh temp folder per run (removed afterwards) unless a fixture folder is given, so parallel runs never share or wipe one library. An exported API key is used before the Keychain, so these runs never trigger a Keychain prompt.
 
 For the broader package/release smoke test:
 

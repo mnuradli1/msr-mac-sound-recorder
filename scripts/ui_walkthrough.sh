@@ -16,7 +16,9 @@
 # keyboard focus. Only the app processes this script launches are ever killed.
 #
 # Environment:
-#   MSR_UI_FIXTURE      fixture folder (default: ${TMPDIR:-/tmp}/msr-ui-walkthrough); wiped first
+#   MSR_UI_FIXTURE      fixture folder, wiped first (default: a fresh temp folder per
+#                       run, removed afterwards: parallel runs sharing one default
+#                       folder wiped each other's library mid-walkthrough)
 #   MSR_UI_SKIP_BUILD   set to skip `swift build`
 #   MSR_UI_WALKTHROUGH_SKIP_LIVE=1   run without a provider key (see above)
 #   MSR_UI_WALKTHROUGH_TIMEOUT       seconds per scenario before the watchdog kills it (default 300)
@@ -31,7 +33,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_ROOT="${TMPDIR:-/tmp}"
-FIXTURE="${MSR_UI_FIXTURE:-${TMP_ROOT%/}/msr-ui-walkthrough}"
+WORK="$(mktemp -d "${TMP_ROOT%/}/msr-ui-walkthrough.XXXXXX")"
+FIXTURE="${MSR_UI_FIXTURE:-$WORK/fixture}"
+trap 'rm -rf "$WORK"' EXIT
 CLIP="$ROOT_DIR/Tests/Fixtures/meeting-en.m4a"
 BINARY="$ROOT_DIR/.build/debug/MSRMeetingRecorder"
 TIMEOUT="${MSR_UI_WALKTHROUGH_TIMEOUT:-300}"
@@ -53,8 +57,8 @@ if [[ -z "${MSR_UI_SKIP_BUILD:-}" ]]; then
 fi
 
 "$ROOT_DIR/scripts/make_ui_fixture.sh" "$FIXTURE"
-EMPTY="$(mktemp -d "${TMP_ROOT%/}/msr-ui-walkthrough-empty.XXXXXX")"
-trap 'rm -rf "$EMPTY"' EXIT
+EMPTY="$WORK/empty"
+mkdir -p "$EMPTY"
 [[ -n "$LOG_DIR" ]] && mkdir -p "$LOG_DIR"
 [[ -n "$SNAPSHOT_DIR" ]] && mkdir -p "$SNAPSHOT_DIR"
 

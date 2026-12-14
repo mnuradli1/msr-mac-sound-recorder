@@ -182,8 +182,19 @@ final class QuickRecorderController: NSObject {
         installEventMonitors()
     }
 
-    func hideQuickRecorder() {
+    /// Why the panel last closed (walkthrough diagnostics).
+    private(set) var lastHideReason = ""
+    /// Closes like a menu when another app takes focus or is clicked. The
+    /// walkthrough turns this off: on a shared desktop any other app
+    /// activating (another test run, the user typing elsewhere) made the
+    /// panel resign key and close in the middle of step 12.
+    var closesOnFocusLoss = true
+    /// Focus losses or outside clicks ignored while `closesOnFocusLoss` is off.
+    private(set) var ignoredFocusLosses = 0
+
+    func hideQuickRecorder(reason: String = "explicit") {
         guard !isHiding else { return }
+        if panel?.isVisible == true { lastHideReason = reason }
         isHiding = true
         defer { isHiding = false }
         removeEventMonitors()
@@ -230,12 +241,14 @@ final class QuickRecorderController: NSObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.animationBehavior = .utilityWindow
-        panel.onCancel = { [weak self] in self?.hideQuickRecorder() }
+        panel.onCancel = { [weak self] in self?.hideQuickRecorder(reason: "escape") }
         panel.onResignKey = { [weak self] in
             // Closing on focus loss, like a menu; the status-item click that
             // caused it toggles through `statusItemClicked` instead.
-            guard let self, !self.isPointerOverStatusItem else { return }
-            self.hideQuickRecorder()
+            // `orderOut` in `hideQuickRecorder()` resigns key too.
+            guard let self, !self.isHiding, !self.isPointerOverStatusItem else { return }
+            guard self.closesOnFocusLoss else { self.ignoredFocusLosses += 1; return }
+            self.hideQuickRecorder(reason: "resigned key (key window: \(NSApp.keyWindow?.title ?? "none"))")
         }
         return panel
     }
@@ -282,7 +295,11 @@ final class QuickRecorderController: NSObject {
         guard eventMonitors.isEmpty else { return }
         // Clicks in other apps close the panel.
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.hideQuickRecorder() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.closesOnFocusLoss else { self.ignoredFocusLosses += 1; return }
+                self.hideQuickRecorder(reason: "click in another app")
+            }
         }) {
             eventMonitors.append(global)
         }
@@ -292,7 +309,7 @@ final class QuickRecorderController: NSObject {
             MainActor.assumeIsolated {
                 guard let self, let panel = self.panel else { return }
                 if event.window === panel || event.window === self.statusItem?.button?.window { return }
-                self.hideQuickRecorder()
+                self.hideQuickRecorder(reason: "click in another window")
             }
             return event
         }) {
