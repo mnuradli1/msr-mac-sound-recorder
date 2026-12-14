@@ -180,7 +180,9 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         // so rebuild every segment that still has readable raw tracks.
         var degradedCapture = false
         for segmentURL in segmentURLs {
-            let degraded = try await DurableCaptureFiles.restoreSegmentIfNeeded(output: segmentURL, source: manifest.source)
+            // Same quality the session was recording with (`.standard` for sessions from before 1.5).
+            let degraded = try await DurableCaptureFiles.restoreSegmentIfNeeded(
+                output: segmentURL, source: manifest.source, quality: manifest.effectiveRecordingQuality)
             degradedCapture = degradedCapture || degraded
         }
         try await rebuildActiveSegmentIfNeeded(manifest, segments: segments, segmentURLs: segmentURLs)
@@ -226,7 +228,8 @@ public final class RecordingRecoveryService: @unchecked Sendable {
             finalTemporaryURL = onlySegment
         } else {
             finalTemporaryURL = temporarySessionURL(for: manifest)
-            try await AudioTrackMixer.concatenateToSingleM4A(inputs: readableURLs, outputURL: finalTemporaryURL)
+            try await AudioTrackMixer.concatenateToSingleM4A(
+                inputs: readableURLs, outputURL: finalTemporaryURL, quality: manifest.effectiveRecordingQuality)
         }
 
         let audioDuration = readable.reduce(0) { $0 + $1.info.duration }
@@ -253,7 +256,8 @@ public final class RecordingRecoveryService: @unchecked Sendable {
             recoveredAt: now,
             recoveryNote: recoveryNote,
             segmentCount: readable.count,
-            recordingID: manifest.finalRecordingID ?? manifest.id
+            recordingID: manifest.finalRecordingID ?? manifest.id,
+            excludedApplications: manifest.excludedApplications
         )
 
         if readableURLs.count > 1 {
@@ -320,7 +324,8 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         do {
             // Source tracks are retained until publication succeeds (then removed or archived).
             if readableSides.count >= 2 || readableSides.first?.pathExtension == "caf" {
-                try await AudioTrackMixer.mixToSingleM4A(inputs: readableSides, outputURL: activeURL)
+                try await AudioTrackMixer.mixToSingleM4A(
+                    inputs: readableSides, outputURL: activeURL, quality: manifest.effectiveRecordingQuality)
             } else if let only = readableSides.first {
                 try fileManager.copyItem(at: only, to: activeURL)
             }

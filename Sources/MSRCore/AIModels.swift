@@ -210,6 +210,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `.default` (`false`); settings saved before this key existed decode as
     /// `true` (an existing user upgrading never sees the first-run sheet).
     public var hasCompletedOnboarding: Bool
+    /// Bundle identifiers excluded from system-audio capture (1.5, #10). Resolved
+    /// against the running apps at each segment start. Defaults to empty.
+    public var excludedSystemAudioBundleIDs: [String]
+    /// Encoding of finished recordings (1.5, #12). Defaults to `.standard` (unchanged behavior).
+    public var recordingQuality: RecordingQuality
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -235,7 +240,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: false,
         windowWidth: 1_180,
         windowHeight: 760,
-        hasCompletedOnboarding: false
+        hasCompletedOnboarding: false,
+        excludedSystemAudioBundleIDs: [],
+        recordingQuality: .standard
     )
 
     public init(
@@ -262,7 +269,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: Bool = false,
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        excludedSystemAudioBundleIDs: [String] = [],
+        recordingQuality: RecordingQuality = .standard
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -288,6 +297,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.excludedSystemAudioBundleIDs = excludedSystemAudioBundleIDs
+        self.recordingQuality = recordingQuality
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +308,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case rememberCredentials, showMenuBarControl, globalShortcutEnabled, localAPIEnabled, windowWidth, windowHeight
         case showMenuBarTimer
         case hasCompletedOnboarding
+        case excludedSystemAudioBundleIDs
+        case recordingQuality
     }
 
     public init(from decoder: Decoder) throws {
@@ -330,6 +343,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // user: don't show the first-run sheet after an upgrade. Fresh installs
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        excludedSystemAudioBundleIDs = (try? c.decodeIfPresent([String].self, forKey: .excludedSystemAudioBundleIDs)) ?? defaults.excludedSystemAudioBundleIDs
+        // `try?`: a quality written by a newer build falls back to `.standard`.
+        recordingQuality = (try? c.decodeIfPresent(RecordingQuality.self, forKey: .recordingQuality)) ?? defaults.recordingQuality
     }
 }
 

@@ -391,3 +391,28 @@
 "Resume queue" = "Resume queue";
 "Run the paused transcriptions again after fixing billing" = "Run the paused transcriptions again after fixing billing";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry.";
+
+// MARK: - Capture options (1.5: excluded apps, recording quality)
+"System audio excluded: %@" = "System audio excluded: %@";
+"Choose an app to exclude from system audio" = "Choose an app to exclude from system audio";
+"Recording quality" = "Recording quality";
+"%@ · %@ · ≈ %@ per hour" = "%@ · %@ · ≈ %@ per hour";
+"Standard" = "Standard";
+"Compact" = "Compact";
+"Voice" = "Voice";
+"AAC ~245 kbps stereo" = "AAC ~245 kbps stereo";
+"AAC 96 kbps stereo" = "AAC 96 kbps stereo";
+"AAC 64 kbps mono" = "AAC 64 kbps mono";
+"A 2-hour meeting is about %@." = "A 2-hour meeting is about %@.";
+"Exclude apps from system audio" = "Exclude apps from system audio";
+"Add…" = "Add…";
+"No apps excluded: all system audio is recorded." = "No apps excluded: all system audio is recorded.";
+"An excluded app is left out when a recording starts or resumes while it is running." = "An excluded app is left out when a recording starts or resumes while it is running.";
+"Locked while recording: quality and excluded apps apply to the next recording." = "Locked while recording: quality and excluded apps apply to the next recording.";
+"Remove from the list" = "Remove from the list";
+"Remove %@" = "Remove %@";
+"Running apps" = "Running apps";
+"No other apps are running." = "No other apps are running.";
+"Choose application…" = "Choose application…";
+"Mac system audio except excluded apps" = "Mac system audio except excluded apps";
+"Apps excluded" = "Apps excluded";

@@ -57,6 +57,13 @@ Meetings run for hours, so the whole app stays usable during a recording session
 - When the recording is saved, it is selected as before, unless you opened another recording or were editing during the session: then your view stays, edits are saved, and a "Recording saved: …" notice offers Open.
 - Library actions report their result in the status bar and a dismissible notice; they never change the session's state.
 
+## Capture Options: Recording Quality and Excluded Apps
+
+Settings → General → Capture (locked during a session; changes apply to the next recording):
+
+- **Recording quality.** Standard (default, unchanged: AAC ~245 kbps stereo, ≈ 110 MB per hour), Compact (AAC 96 kbps stereo, ≈ 43 MB per hour) or Voice (AAC 64 kbps mono with both channels mixed down, ≈ 29 MB per hour). Settings shows the size of a 2-hour meeting. Capture itself still writes sleep-safe PCM; the quality applies where the finished M4A is made (each segment at stop, segments joined after pause/resume). A session keeps the quality it started with, and crash recovery rebuilds with that quality (sessions from older versions: Standard). Compact files still get the upload compression (they measure just above its 96 kbps threshold); Voice files are uploaded as they are.
+- **Exclude apps from system audio.** Add running apps or choose one from /Applications; their audio is left out of the system-audio capture (ScreenCaptureKit app exclusion, matched by exact bundle identifier). Exclusions are resolved when a recording starts or resumes: an app that is not running then is not excluded for that segment. During a session the System meter tooltip lists the active exclusions, and a saved recording shows an "Apps excluded" chip naming them. Microphone-only recordings ignore the list.
+
 ## Transcription Uploads and Retries
 
 - **Smaller uploads.** With "Compress large/uncompressed uploads" on (default), audio is sent as mono AAC at 48 kbps when that pays off: uncompressed files always, M4A/MP3 when they are above 96 kbps and longer than 2 minutes. The app's own ~245 kbps stereo recordings shrink about 5× (a 60-minute file: about 118 MB → 22 MB, prepared in about 5 s on Apple silicon). If transcoding fails, the original file is sent. Audio beyond the provider's documented limits (ElevenLabs: under 5 GB and up to 15 hours per file; OpenAI: 25 MB) fails at once with a message saying to trim it.

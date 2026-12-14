@@ -119,6 +119,8 @@ final class AppViewModel: ObservableObject {
     /// separate for the same reason (4 Hz while playing, continuous while a
     /// trim slider is dragged).
     let playback = PlaybackState()
+    /// 1.5 capture options: excluded apps and recording quality (`AppViewModel+Capture.swift`).
+    let captureOptions = CaptureOptionsController()
     /// The menu-bar quick recorder (status item + panel). Installed by the app
     /// scene (`installQuickRecorder()`); `nil` in tests and other hosts.
     private(set) var quickRecorder: QuickRecorderController?
@@ -1469,6 +1471,7 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
+            applyCaptureOptions(to: &manifest, recorder: recorder, newSession: true)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
@@ -1537,6 +1540,7 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
+            applyCaptureOptions(to: &manifest, recorder: recorder, newSession: false)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
@@ -1675,7 +1679,9 @@ final class AppViewModel: ObservableObject {
                 finalTemporaryURL = onlySegment
             } else {
                 finalTemporaryURL = try makeFinalTemporaryAudioURL()
-                try await AudioTrackMixer.concatenateToSingleM4A(inputs: segmentURLs, outputURL: finalTemporaryURL)
+                try await AudioTrackMixer.concatenateToSingleM4A(
+                    inputs: segmentURLs, outputURL: finalTemporaryURL,
+                    quality: currentSessionManifest?.effectiveRecordingQuality ?? settings.recordingQuality)
             }
             // The same decode yields the review waveform, cached next to the
             // recording below so its first selection needs no analysis.
@@ -1705,6 +1711,7 @@ final class AppViewModel: ObservableObject {
             let startedAt = finalizedClock.startedAt
             let activeDuration = finalizedClock.activeDuration(at: endedAt)
             let finalRecordingID = currentSessionManifest?.finalRecordingID
+            let excludedApplications = currentSessionManifest?.excludedApplications
             let recording = try await libraryLoader.run {
                 let recording = try recordingLibrary.finishRecording(
                     temporaryAudioURL: finalTemporaryURL,
@@ -1717,7 +1724,8 @@ final class AppViewModel: ObservableObject {
                     recoveryNote: nil,
                     segmentCount: max(1, segmentURLs.count),
                     confidenceReport: confidenceReport,
-                    recordingID: finalRecordingID
+                    recordingID: finalRecordingID,
+                    excludedApplications: excludedApplications
                 )
                 for segment in segmentURLs { DurableCaptureFiles.removeRawFiles(for: segment, source: source) }
                 if segmentURLs.count > 1 {

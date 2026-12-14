@@ -460,10 +460,10 @@ final class UIWalkthrough {
         let detail: String
     }
 
-    private static let settingsTitle = "MSR Settings"
+    static let settingsTitle = "MSR Settings"
 
-    private let viewModel: AppViewModel
-    private let ax = AXDriver()
+    let viewModel: AppViewModel
+    let ax = AXDriver()
     private var passed = 0
     private var failed = 0
     private var skipped = 0
@@ -538,7 +538,7 @@ final class UIWalkthrough {
         NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.title != Self.settingsTitle }
     }
 
-    private func settingsWindow() -> NSWindow? {
+    func settingsWindow() -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.title == Self.settingsTitle }
     }
 
@@ -575,6 +575,7 @@ final class UIWalkthrough {
         await step("12-quick-recorder") { try await self.quickRecorder(window: window) }
         await step("13-onboarding") { try await self.onboarding() }
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
+        await step("17-capture-settings") { try await self.captureSettings() }
     }
 
     private func sidebarSelection() async throws -> String {
@@ -755,13 +756,13 @@ final class UIWalkthrough {
         return window!
     }
 
-    private func closeSettings(_ window: NSWindow) async throws {
+    func closeSettings(_ window: NSWindow) async throws {
         window.performClose(nil)
         try check(await ax.waitUntil(timeout: 2) { !window.isVisible }, "settings window did not close")
     }
 
     /// The pop-up button of a Picker whose identifier may sit on the button or a wrapper.
-    private func popUpButton(identifier: String, window: String) async throws -> AXNode {
+    func popUpButton(identifier: String, window: String) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         if control.role == kAXPopUpButtonRole { return control }
@@ -1507,7 +1508,7 @@ final class UIWalkthrough {
     }
 
     /// The segment labelled `label` inside the segmented control `identifier`.
-    private func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
+    func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         let nodes = await ax.snapshot(window: window)
@@ -1581,11 +1582,11 @@ final class UIWalkthrough {
         }
     }
 
-    private func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
+    func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
         if !condition { throw StepFailure(detail: detail()) }
     }
 
-    private func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
+    func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
         guard let value else { throw StepFailure(detail: detail()) }
         return value
     }
