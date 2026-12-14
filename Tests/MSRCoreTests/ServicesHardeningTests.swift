@@ -93,13 +93,15 @@ struct ElevenLabsTranscriptionHardeningTests {
         #expect(fixture.script.requestCount == 2)
     }
 
-    /// The upload may already have been received and billed: never send it twice.
+    /// The upload may already have been received and billed: the client never
+    /// sends it twice itself. The error says how far the upload got (here the
+    /// stub reports no body progress); the queue decides on a later retry.
     @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
     func possiblyDeliveredUploadIsNotRetried(code: URLError.Code) async throws {
         let fixture = try StubFixture([.failure(code), .status(200, body: Self.successBody)])
         let error = await captureError { _ = try await fixture.client().transcribe(audioURL: fixture.audioURL, apiKey: "test-key") }
 
-        #expect((error as? URLError)?.code == code)
+        #expect((error as? TranscriptionUploadError)?.code == code)
         #expect(fixture.script.requestCount == 1)
         #expect(fixture.delays.values.isEmpty)
     }
@@ -122,7 +124,8 @@ struct ElevenLabsTranscriptionHardeningTests {
         let fixture = try StubFixture([.failure(.badServerResponse)])
         let error = await captureError { _ = try await fixture.client().transcribe(audioURL: fixture.audioURL, apiKey: "test-key") }
 
-        #expect((error as? URLError)?.code == .badServerResponse)
+        #expect((error as? TranscriptionUploadError)?.code == .badServerResponse)
+        #expect(TranscriptionFailureClassifier.kind(for: try #require(error)) == .other)
         #expect(fixture.script.requestCount == 1)
     }
 
@@ -227,7 +230,8 @@ struct TranscriptionErrorMessageHardeningTests {
     }
 
     @Test func outOfCredits() {
-        #expect(TranscriptionErrorMessage.message(for: ProviderError.providerRejected(402, "")).contains("out of credits/quota"))
+        // 1.4B: HTTP 402 is a billing problem (never retried; pauses the queue).
+        #expect(TranscriptionErrorMessage.message(for: ProviderError.providerRejected(402, "")) == TranscriptionErrorMessage.billingMessage)
     }
 
     @Test func fileTooLargeKeepsProviderContext() {

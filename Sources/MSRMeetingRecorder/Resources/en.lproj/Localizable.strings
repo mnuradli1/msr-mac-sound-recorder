@@ -362,3 +362,44 @@
 "Set up MSR…" = "Set up MSR…";
 "Walk through permissions, API keys and automation" = "Walk through permissions, API keys and automation";
 "Saving recording before quitting…" = "Saving recording before quitting…";
+
+/* 1.4B: use the app while recording; automatic transcription retry */
+"Open" = "Open";
+"Retry All" = "Retry All";
+"Retry all failed" = "Retry all failed";
+"Queue every failed transcription again" = "Queue every failed transcription again";
+"Retry All Failed Transcriptions…" = "Retry All Failed Transcriptions…";
+"The folder can be changed after the current recording is saved." = "The folder can be changed after the current recording is saved.";
+"Locked while recording: a different microphone applies to the next recording." = "Locked while recording: a different microphone applies to the next recording.";
+"Save the current recording before changing the recordings folder." = "Save the current recording before changing the recordings folder.";
+"Recording saved: %@" = "Recording saved: %@";
+"Playback may be picked up by the microphone; use headphones." = "Playback may be picked up by the microphone; use headphones.";
+"Waiting for network · retrying at %@" = "Waiting for network · retrying at %@";
+"Waiting for network" = "Waiting for network";
+"No failed transcription can be retried: the audio files are missing." = "No failed transcription can be retried: the audio files are missing.";
+"No failed transcriptions." = "No failed transcriptions.";
+"Retry 1 transcription?" = "Retry 1 transcription?";
+"Retry %d transcriptions?" = "Retry %d transcriptions?";
+"%d hours" = "%d hours";
+"1 hour" = "1 hour";
+"%d minutes" = "%d minutes";
+"About %@ of audio will be sent to %@." = "About %@ of audio will be sent to %@.";
+"%d without audio will be skipped." = "%d without audio will be skipped.";
+"%d transcriptions queued" = "%d transcriptions queued";
+"Transcribing · %@" = "Transcribing · %@";
+"Paused: billing problem" = "Paused: billing problem";
+"Resume queue" = "Resume queue";
+"Run the paused transcriptions again after fixing billing" = "Run the paused transcriptions again after fixing billing";
+"ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry.";
+
+/* 1.4B review fixes */
+"The transcript changed while you were editing it. Your edits were kept in %@." = "The transcript changed while you were editing it. Your edits were kept in %@.";
+"The summary changed while you were editing it. Your edits were kept in %@." = "The summary changed while you were editing it. Your edits were kept in %@.";
+"A transcription is in progress. Quit anyway?" = "A transcription is in progress. Quit anyway?";
+"It may need to be sent again." = "It may need to be sent again.";
+"Replace Transcript" = "Replace Transcript";
+"Replace" = "Replace";
+"Replace the current transcript with a transcript of the selected range (%@–%@)?" = "Replace the current transcript with a transcript of the selected range (%@–%@)?";
+"Also retry %d recordings that may already have been processed (may be billed again)" = "Also retry %d recordings that may already have been processed (may be billed again)";
+"The app quit while the provider was processing this recording. It may have been transcribed and billed. Press Retry to send it again." = "The app quit while the provider was processing this recording. It may have been transcribed and billed. Press Retry to send it again.";
+"The app closed while this job was running; it was queued again." = "The app closed while this job was running; it was queued again.";

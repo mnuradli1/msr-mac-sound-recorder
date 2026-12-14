@@ -30,6 +30,9 @@ enum UIScenarioRunner {
     static func runIfRequested(viewModel: AppViewModel) async {
         let environment = ProcessInfo.processInfo.environment
         guard let scenario = environment["MSR_UI_SCENARIO"], !scenario.isEmpty else { return }
+        // Test playback (walkthrough, soak browse) must never be audible: the
+        // user may be recording a real meeting on this Mac.
+        viewModel.playbackMuted = true
         switch scenario {
         case "auto-transcribe":
             await runAutoTranscribe(viewModel: viewModel, environment: environment)
@@ -296,6 +299,9 @@ extension UIScenarioRunner {
         var pause: Bool
         var sleep: Bool
         var transcribe: Bool
+        /// `MSR_SOAK_BROWSE=1`: mid-recording, each cycle selects another
+        /// recording, plays it for 1 s (muted) and runs a search.
+        var browse: Bool
         var maxGrowthMB: Double
         var timeout: Double
 
@@ -305,6 +311,7 @@ extension UIScenarioRunner {
             pause = environment["MSR_SOAK_PAUSE"] == "1"
             sleep = environment["MSR_SOAK_SLEEP"] == "1"
             transcribe = environment["MSR_SOAK_AUTO_TRANSCRIBE"] == "1"
+            browse = environment["MSR_SOAK_BROWSE"] == "1"
             maxGrowthMB = Double(environment["MSR_SOAK_MAX_GROWTH_MB"] ?? "") ?? 60
             timeout = Double(environment["MSR_UI_SCENARIO_TIMEOUT"] ?? "") ?? 180
         }
@@ -317,6 +324,7 @@ extension UIScenarioRunner {
         var recordingID: UUID?
         var jobStatus: String?
         var transcriptCharacters = 0
+        var browsed = false
     }
 
     static func runSoak(viewModel: AppViewModel, environment: [String: String]) async {
@@ -341,9 +349,18 @@ extension UIScenarioRunner {
         emitLine([
             "soak": "start", "cycles": options.cycles, "recordSeconds": options.recordSeconds,
             "pause": options.pause, "sleep": options.sleep, "transcribe": options.transcribe,
+            "browse": options.browse,
             "rssBaselineMB": baseline.resident, "footprintBaselineMB": baseline.footprint,
             "recordings": startRecordings
         ])
+        // Browsing reuses one fixture recording; select it once before
+        // counting files, so its lazily written waveform cache (and the launch
+        // selection's) lands outside the per-cycle file deltas.
+        let browseTarget = options.browse ? viewModel.recordings.min { $0.startedAt < $1.startedAt } : nil
+        if let browseTarget {
+            viewModel.select(browseTarget)
+            try? await Task.sleep(for: .seconds(2))
+        }
         var footprints: [Double] = []
         var residents: [Double] = []
         var fileDeltas: [Int] = []
@@ -353,7 +370,7 @@ extension UIScenarioRunner {
             let cycleStart = Date()
             // With sleep cycles included, odd cycles save through sleep, even ones through Stop.
             let useSleep = options.sleep && index % 2 == 1
-            let cycle = await soakCycle(viewModel: viewModel, options: options, useSleep: useSleep)
+            let cycle = await soakCycle(viewModel: viewModel, options: options, useSleep: useSleep, browseTarget: browseTarget)
             // Let deferred cleanup (upload bodies, job checkpoints) settle before sampling.
             try? await Task.sleep(for: .seconds(1))
             let memory = memoryMegabytes()
@@ -369,6 +386,7 @@ extension UIScenarioRunner {
                 "recordingID": cycle.recordingID?.uuidString ?? NSNull(),
                 "jobStatus": cycle.jobStatus ?? NSNull(),
                 "transcriptCharacters": cycle.transcriptCharacters,
+                "browsed": cycle.browsed,
                 "seconds": Date().timeIntervalSince(cycleStart),
                 "rssMB": memory.resident, "footprintMB": memory.footprint,
                 "libraryFiles": files, "libraryFilesAdded": fileDeltas[fileDeltas.count - 1],
@@ -427,7 +445,12 @@ extension UIScenarioRunner {
         return "library files per cycle differ from cycle 1 (\(expected)): " + list
     }
 
-    private static func soakCycle(viewModel: AppViewModel, options: SoakOptions, useSleep: Bool) async -> SoakCycle {
+    private static func soakCycle(
+        viewModel: AppViewModel,
+        options: SoakOptions,
+        useSleep: Bool,
+        browseTarget: RecordingItem?
+    ) async -> SoakCycle {
         var cycle = SoakCycle()
         cycle.path = useSleep ? "sleep" : "stop"
         let existingIDs = Set(viewModel.recordings.map(\.id))
@@ -435,6 +458,14 @@ extension UIScenarioRunner {
         guard viewModel.isRecording else {
             cycle.error = "recording did not start: \(viewModel.statusMessage)"
             return cycle
+        }
+        if let browseTarget {
+            try? await Task.sleep(for: .seconds(min(5, options.recordSeconds / 4)))
+            if let error = await soakBrowse(viewModel: viewModel, target: browseTarget) {
+                cycle.error = "browsing while recording: \(error)"
+                return await abandon(cycle, viewModel: viewModel)
+            }
+            cycle.browsed = true
         }
         if options.pause {
             try? await Task.sleep(for: .seconds(options.recordSeconds / 2))
@@ -487,10 +518,46 @@ extension UIScenarioRunner {
             return cycle
         }
         cycle.recordingID = recording.id
+        if let browseTarget {
+            // Browsing during the session: the save keeps that selection and offers "Open".
+            guard viewModel.selectedRecording?.id == browseTarget.id else {
+                cycle.error = "the save changed the selection to '\(viewModel.selectedRecording?.displayName ?? "nil")'"
+                return cycle
+            }
+            guard viewModel.activityNotice?.openRecordingID == recording.id else {
+                cycle.error = "no 'Recording saved' notice with Open (\(viewModel.activityNotice?.message ?? "none"))"
+                return cycle
+            }
+            viewModel.clearActivityNotice()
+        }
         if options.transcribe {
             await waitForSoakJob(&cycle, recording: recording, viewModel: viewModel, timeout: options.timeout)
         }
         return cycle
+    }
+
+    /// Selects `target`, plays it for 1 s and runs a search, all while the
+    /// session records; returns why it failed, or `nil`.
+    private static func soakBrowse(viewModel: AppViewModel, target: RecordingItem) async -> String? {
+        viewModel.select(target)
+        guard viewModel.selectedRecording?.id == target.id else { return "selection did not change" }
+        viewModel.togglePlayback()
+        guard viewModel.isPlaying else { return "playback did not start: \(viewModel.statusMessage)" }
+        try? await Task.sleep(for: .seconds(1))
+        viewModel.togglePlayback()
+        guard !viewModel.isPlaying else { return "playback did not pause" }
+        let query = target.displayName.split(separator: " ").first.map(String.init) ?? target.displayName
+        viewModel.recordingSearchQuery = query
+        viewModel.scheduleRecordingSearch()
+        var found = false
+        for _ in 0..<60 where !found {
+            try? await Task.sleep(for: .milliseconds(50))
+            found = viewModel.filteredRecordings.contains { $0.id == target.id }
+        }
+        viewModel.clearRecordingSearch()
+        guard found else { return "search '\(query)' did not find the selected recording" }
+        guard viewModel.isRecording else { return "the session left .recording (\(viewModel.workflowState))" }
+        return nil
     }
 
     private static func waitForSoakJob(_ cycle: inout SoakCycle, recording: RecordingItem, viewModel: AppViewModel, timeout: Double) async {

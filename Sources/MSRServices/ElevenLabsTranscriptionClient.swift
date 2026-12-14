@@ -65,14 +65,24 @@ public final class ElevenLabsTranscriptionClient: Sendable {
 
     /// Uploads `audioURL` to ElevenLabs Scribe.
     ///
-    /// HTTP 429/502/503 and `URLError`s raised before a connection opened (no internet,
-    /// cannot find/connect to host, DNS failure) are retried per `retryPolicy` (honoring
-    /// `Retry-After`). Everything else, including 500, 504, `.timedOut`,
-    /// `.networkConnectionLost` (the upload may already have been billed) and any
-    /// cancellation, is thrown immediately.
+    /// Retried here per `retryPolicy` (honoring `Retry-After`): HTTP 429 (the provider
+    /// rejected the request), and — only while the request body was NOT fully sent —
+    /// HTTP 502/503 and `URLError`s raised before a connection opened (no internet,
+    /// cannot find/connect to host, DNS failure). Everything else, including 500, 504,
+    /// `.timedOut`, `.networkConnectionLost`, and any 502/503 or connection error after
+    /// the whole upload was sent, is thrown immediately. Network failures are thrown as
+    /// `TranscriptionUploadError`, which says whether the whole upload had been sent: the
+    /// transcription queue retries only failures before that point (they cannot have been
+    /// processed or billed). Cancellation is thrown unchanged.
     /// - Parameter languageCode: Optional ISO-639 hint sent as the `language_code` field. Blank or
     ///   malformed values are ignored so the provider keeps auto-detecting the language.
-    public func transcribe(audioURL: URL, apiKey: String, languageCode: String? = nil) async throws -> TranscribeResponse {
+    /// - Parameter uploadProgress: told when each attempt starts sending and when its body was fully sent.
+    public func transcribe(
+        audioURL: URL,
+        apiKey: String,
+        languageCode: String? = nil,
+        uploadProgress: TranscriptionUploadProgressHandler? = nil
+    ) async throws -> TranscribeResponse {
         let media = MultipartFileBody.neutralMediaDescriptor(for: audioURL)
         var fields: [(name: String, value: String)] = [("model_id", "scribe_v2"), ("diarize", "true")]
         if let languageCode = Self.sanitizedLanguageCode(languageCode) {
@@ -99,10 +109,18 @@ public final class ElevenLabsTranscriptionClient: Sendable {
             try Task.checkCancellation()
             let data: Data
             let response: URLResponse
+            // One tracker per request: a failure is reported with whether the
+            // whole body had been sent (`TranscriptionUploadError`).
+            let tracker = UploadProgressTracker(bodyBytes: Self.fileSize(multipart.url), onEvent: uploadProgress)
+            tracker.begin()
             do {
-                (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url)
+                (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url, delegate: tracker)
+                tracker.markResponseReceived()
             } catch {
-                guard attempt < maxAttempts, !Task.isCancelled, Self.isRetryable(error) else { throw error }
+                guard attempt < maxAttempts, !Task.isCancelled,
+                      Self.isRetryable(error, uploadCompleted: tracker.uploadCompleted) else {
+                    throw TranscriptionUploadError.wrap(error, tracker: tracker)
+                }
                 try await sleep(backoffDelay(afterAttempt: attempt))
                 attempt += 1
                 continue
@@ -112,9 +130,11 @@ public final class ElevenLabsTranscriptionClient: Sendable {
             guard (200..<300).contains(http.statusCode) else {
                 let message = String((String(data: data, encoding: .utf8) ?? "No response body").prefix(500))
                 let rejection = ProviderError.providerRejected(http.statusCode, message)
+                // The response proves the provider got the request; whether
+                // its body was fully sent comes from the progress callbacks.
                 guard attempt < maxAttempts,
                       !Task.isCancelled,
-                      Self.retryableStatusCodes.contains(http.statusCode) else { throw rejection }
+                      Self.isRetryable(status: http.statusCode, uploadCompleted: tracker.uploadCompleted) else { throw rejection }
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap {
                     Self.retryAfterDelay(from: $0, now: now(), maximum: retryPolicy.maximumRetryAfter)
                 }
@@ -132,9 +152,27 @@ public final class ElevenLabsTranscriptionClient: Sendable {
         }
     }
 
+    static func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
+    }
+
     static func isRetryable(_ error: Error) -> Bool {
         guard !(error is CancellationError), let urlError = error as? URLError else { return false }
         return retryableURLErrorCodes.contains(urlError.code)
+    }
+
+    /// A network failure is retried inside the client only when its code is
+    /// retryable AND the request body was not fully sent (nothing the
+    /// provider could have processed or billed).
+    nonisolated static func isRetryable(_ error: Error, uploadCompleted: Bool) -> Bool {
+        !uploadCompleted && isRetryable(error)
+    }
+
+    /// 429: the provider refused the request (retried regardless of
+    /// progress). 502/503: only when the body was not fully sent.
+    nonisolated static func isRetryable(status: Int, uploadCompleted: Bool) -> Bool {
+        guard retryableStatusCodes.contains(status) else { return false }
+        return status == 429 || !uploadCompleted
     }
 
     private func backoffDelay(afterAttempt attempt: Int) -> Duration {

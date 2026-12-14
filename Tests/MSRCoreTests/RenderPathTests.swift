@@ -52,10 +52,12 @@ struct RenderPathTests {
         // the app's own write (the folder watcher will not reload for it).
         model.select(row)
         model.transcriptText = "Speaker 1: Hello there"
+        model.userEditedTranscript()
         model.flushTranscriptEdits()
         #expect(model.rowBadges(for: row).contains(.transcript))
         #expect(model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: folder))
         model.summaryText = "Notes"
+        model.userEditedSummary()
         model.flushSummaryEdits()
         #expect(model.rowBadges(for: row).contains(.summary))
         #expect(model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: folder))

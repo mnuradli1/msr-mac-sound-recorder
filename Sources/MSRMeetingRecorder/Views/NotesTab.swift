@@ -136,7 +136,16 @@ struct TranscriptPanel: View {
                 )
             }
         case .edit:
-            TextEditor(text: $viewModel.transcriptText)
+            // The setter is the only user-edit path (marks the editor dirty);
+            // programmatic loads and publishes never go through it.
+            TextEditor(text: Binding(
+                get: { viewModel.transcriptText },
+                set: { newValue in
+                    guard newValue != viewModel.transcriptText else { return }
+                    viewModel.transcriptText = newValue
+                    viewModel.userEditedTranscript()
+                }
+            ))
                 .font(.system(size: 14))
                 .lineSpacing(3)
                 .foregroundStyle(Theme.textPrimary)
@@ -144,7 +153,6 @@ struct TranscriptPanel: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 10)
                 .disabled(viewModel.selectedRecordingIsTranscribing)
-                .onChange(of: viewModel.transcriptText) { _, _ in viewModel.scheduleTranscriptAutosave() }
                 .accessibilityLabel("Transcript")
                 .accessibilityIdentifier("msr.notes.transcriptEditor")
         }
@@ -381,13 +389,19 @@ struct SummaryPanel: View {
             .frame(height: 22)
 
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $viewModel.summaryText)
+                TextEditor(text: Binding(
+                    get: { viewModel.summaryText },
+                    set: { newValue in
+                        guard newValue != viewModel.summaryText else { return }
+                        viewModel.summaryText = newValue
+                        viewModel.userEditedSummary()
+                    }
+                ))
                     .font(.system(size: 13))
                     .lineSpacing(2)
                     .foregroundStyle(Theme.textPrimary)
                     .scrollContentBackground(.hidden)
                     .padding(8)
-                    .onChange(of: viewModel.summaryText) { _, _ in viewModel.scheduleSummaryAutosave() }
                     // The generated summary must not race the user's typing.
                     .disabled(viewModel.selectedRecordingIsSummarizing)
                     .accessibilityLabel("Summary")

@@ -1,4 +1,5 @@
 import Foundation
+import MSRCore
 
 public enum TranscriptionErrorMessage {
     public static func message(for error: Error) -> String {
@@ -7,6 +8,12 @@ public enum TranscriptionErrorMessage {
         }
         if let providerError = error as? ProviderError {
             return message(for: providerError)
+        }
+        if let uploadError = error as? TranscriptionUploadError {
+            return message(for: uploadError)
+        }
+        if let limitError = error as? TranscriptionUploadLimitError {
+            return limitError.errorDescription ?? "The audio exceeds the provider's upload limits."
         }
         if let urlError = error as? URLError {
             return message(for: urlError)
@@ -35,6 +42,11 @@ public enum TranscriptionErrorMessage {
     }
 
     private static func rejectionMessage(status: Int, providerMessage: String) -> String {
+        // ElevenLabs answers a past-due subscription with HTTP 401
+        // `payment_required`: the key is fine, the account is not.
+        if TranscriptionFailureKind.isBillingProblem(status: status, body: providerMessage) {
+            return billingMessage
+        }
         switch status {
         case 401, 403:
             return "API key was rejected by the provider (HTTP \(status)). Check or replace the key in Settings, then retry."
@@ -48,6 +60,31 @@ public enum TranscriptionErrorMessage {
             return "Transcription provider outage (HTTP \(status)); try again later."
         default:
             return "Provider rejected the transcription request with HTTP \(status): \(providerMessage)"
+        }
+    }
+
+    /// Shown (and stored on the job) for `TranscriptionFailureKind.billing`.
+    public static let billingMessage = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry."
+
+    /// `message` for a job that failed after `count` automatic retries.
+    public static func afterAutomaticRetries(_ message: String, count: Int) -> String {
+        guard count > 0 else { return message }
+        let times = count == 1 ? "once" : "\(count) times"
+        return "\(message) Retried automatically \(times); press Retry to try again."
+    }
+
+    private static func message(for error: TranscriptionUploadError) -> String {
+        if error.uploadCompleted, TranscriptionFailureKind.connectionDroppedCodes.contains(error.code) {
+            // The provider may have received (and billed) the upload: never claim a retry.
+            return "The audio was uploaded, but the connection ended before the provider answered. It may still have been processed, so it was not retried automatically. Press Retry to send it again."
+        }
+        switch error.code {
+        case .timedOut:
+            return "Transcription upload timed out before the audio was fully sent. Check the connection and retry."
+        case .networkConnectionLost:
+            return "The connection dropped before the audio was fully uploaded. Check the connection and retry."
+        default:
+            return message(for: URLError(error.code))
         }
     }
 

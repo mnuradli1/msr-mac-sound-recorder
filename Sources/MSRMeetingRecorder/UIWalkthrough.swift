@@ -454,16 +454,25 @@ final class UIWalkthrough {
         let detail: String
     }
 
+    /// Thrown by a step whose remaining checks need a real provider key while
+    /// `MSR_UI_WALKTHROUGH_SKIP_LIVE=1` (CI): reported as ok + skipped.
+    private struct StepSkipped: Error {
+        let detail: String
+    }
+
     private static let settingsTitle = "MSR Settings"
 
     private let viewModel: AppViewModel
     private let ax = AXDriver()
     private var passed = 0
     private var failed = 0
+    private var skipped = 0
     private var walkthroughRecordingID: UUID?
     private var observedStates: [RecordingWorkflowState] = []
     private var cancellables = Set<AnyCancellable>()
     private let environment = ProcessInfo.processInfo.environment
+    /// `MSR_UI_WALKTHROUGH_SKIP_LIVE=1`: no real provider key (CI); live checks are skipped.
+    private var skipLive: Bool { environment["MSR_UI_WALKTHROUGH_SKIP_LIVE"] == "1" }
 
     private init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -507,8 +516,22 @@ final class UIWalkthrough {
         window?.makeKeyAndOrderFront(nil)
         _ = await ax.waitUntil(timeout: 2) { window?.isKeyWindow == true }
         // The first AX request switches SwiftUI's accessibility on; wait for the tree.
-        _ = await ax.waitFor(AXDriver.Query(identifier: "msr.recordingBar.record"), timeout: 5)
+        if await ax.waitFor(AXDriver.Query(identifier: "msr.recordingBar.record"), timeout: 5) == nil {
+            Self.exitIfAccessibilityUnavailable()
+        }
         return window
+    }
+
+    /// On a host where AX requests to the own pid are refused (e.g. a CI runner
+    /// session without accessibility), report "unsupported" and exit 0 instead
+    /// of failing every step.
+    private static func exitIfAccessibilityUnavailable() {
+        var role: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXRoleAttribute as CFString, &role)
+        guard error != .success else { return }
+        let reason = "AX request to own pid failed (AXError \(error.rawValue)); AXIsProcessTrusted=\(AXIsProcessTrusted())"
+        write("{\"walkthrough\":\"unsupported\",\"reason\":\(json(reason))}")
+        exit(0)
     }
 
     private func mainWindow() -> NSWindow? {
@@ -540,6 +563,7 @@ final class UIWalkthrough {
         await step("6b-transcription-language") { try await self.transcriptionLanguagePicker() }
         await step("6c-auto-summarize") { try await self.autoSummarizeToggle() }
         await step("7-record-button") { try await self.recordViaButton() }
+        await step("7b-use-app-while-recording") { try await self.useAppWhileRecording(window: window) }
         await step("8a-overflow-menu-copy") { try await self.overflowMenuCopy() }
         await step("8b-menu-copy-transcript") { try await self.menuCopyTranscript() }
         await step("8c-menu-export-tab") { try await self.menuExportTab() }
@@ -813,12 +837,14 @@ final class UIWalkthrough {
     }
 
     private func recordViaButton() async throws -> String {
-        try check(viewModel.credentialAvailable(for: viewModel.settings.provider),
+        try check(skipLive || viewModel.credentialAvailable(for: viewModel.settings.provider),
                   "no API key for \(viewModel.settings.provider.displayName)")
         // Both switches must already be on from step 6's presses on the Settings
         // controls; this step never sets them programmatically.
         try check(viewModel.settings.autoTranscribe, "autoTranscribe is off: step 6 should have left the toggle on")
         try check(viewModel.settings.autoTitle, "autoTitle is off: step 6 should have left it at its default (on)")
+        // Skip-live: no real key, so nothing may be sent to a provider.
+        if skipLive { viewModel.settings.autoTranscribe = false }
         let existing = Set(viewModel.recordings.map(\.id))
         let recordQuery = AXDriver.Query(identifier: "msr.recordingBar.record")
 
@@ -841,6 +867,14 @@ final class UIWalkthrough {
         try check(observedStates.contains(.saved), "workflowState never reached .saved (\(observedStates))")
         let recording = try require(viewModel.recordings.first { !existing.contains($0.id) }, "new recording missing")
         walkthroughRecordingID = recording.id
+        if skipLive {
+            viewModel.settings.autoTranscribe = true
+            // Steps 8a–8e need a transcript: hand them the fixture recording that has one.
+            if let fixture = viewModel.filteredRecordings.first(where: { FileManager.default.fileExists(atPath: $0.transcriptSegmentsURL.path) }) {
+                _ = try await select(fixture)
+            }
+            throw StepSkipped(detail: "'\(startLabel)' → isRecording, label 'Stop Recording'; stop → .saved, new recording; transcription + auto-title skipped: no provider key")
+        }
 
         var job: TranscriptionJob?
         let finished = await ax.waitUntil(timeout: 120) {
@@ -868,6 +902,135 @@ final class UIWalkthrough {
         try check(chip != nil || chipByText != nil, "no 'Auto-titled' chip in the AX tree")
         let title = viewModel.recordings.first { $0.id == recording.id }?.displayName ?? "?"
         return "'\(startLabel)' → isRecording, label 'Stop Recording'; stop → .saved, new recording; job completed in queue; title '\(title)' (generated on disk); 'Auto-titled' chip by \(chip != nil ? "identifier" : "text")"
+    }
+
+    /// 1.4B: the whole app stays usable during a recording. Records via the
+    /// Record button, then selects another row, switches tabs, toggles
+    /// Read/Edit, plays and pauses, and renames that recording inline, all
+    /// while capturing; then stops and checks that exactly one recording was
+    /// saved and the selection stayed, with a "Recording saved" notice.
+    private func useAppWhileRecording(window: NSWindow) async throws -> String {
+        let homeID = walkthroughRecordingID ?? viewModel.selectedRecording?.id
+        let existing = Set(viewModel.recordings.map(\.id))
+        // This step must not depend on (or pay for) a live transcription:
+        // auto-transcribe is off for its recording and restored afterwards.
+        let autoTranscribeBefore = viewModel.settings.autoTranscribe
+        viewModel.settings.autoTranscribe = false
+        defer { viewModel.settings.autoTranscribe = autoTranscribeBefore }
+        let withSegments: [RecordingItem] = viewModel.filteredRecordings.filter {
+            FileManager.default.fileExists(atPath: $0.transcriptSegmentsURL.path)
+        }
+        // Without a live transcription (skip-live mode) the only recording with
+        // segments may be the selected one: start from a different row so the
+        // step still browses *to* a transcript mid-recording.
+        if withSegments.count == 1, withSegments.first?.id == viewModel.selectedRecording?.id,
+           let start = viewModel.filteredRecordings.first(where: { $0.id != withSegments.first?.id }) {
+            viewModel.select(start)
+        }
+        let other = try require(
+            withSegments.first { $0.id != viewModel.selectedRecording?.id },
+            "no other recording with transcript segments to browse"
+        )
+        let recordQuery = AXDriver.Query(identifier: "msr.recordingBar.record")
+        let record = try require(await ax.find(recordQuery), "Record button not in AX tree")
+        try check(await ax.press(record), "AXPress on Record failed")
+        try check(await ax.waitUntil(timeout: 3) { self.viewModel.isRecording },
+                  "isRecording false 3 s after pressing Record (\(viewModel.statusMessage))")
+        var log: [String] = ["Record → isRecording"]
+
+        // Another sidebar row (the list is no longer locked while recording).
+        let method = try await select(other)
+        log.append("row '\(other.displayName.prefix(24))' via \(method)")
+
+        for tab in [RecordingDetailTab.notes, .export, .review] {
+            let segment = try await segment(in: "msr.detail.tabs", label: tab.rawValue)
+            try check(await ax.press(segment), "AXPress on the \(tab.rawValue) segment failed")
+            try check(await ax.waitUntil(timeout: 2) { self.viewModel.selectedDetailTab == tab },
+                      "selectedDetailTab is \(viewModel.selectedDetailTab.rawValue), expected \(tab.rawValue)")
+        }
+        log.append("tabs Notes → Export → Review")
+
+        let notes = try await segment(in: "msr.detail.tabs", label: RecordingDetailTab.notes.rawValue)
+        await ax.press(notes)
+        try check(await ax.waitUntil(timeout: 2) { self.viewModel.selectedDetailTab == .notes }, "Notes tab did not open")
+        let probe = String(viewModel.transcriptText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        try check(!probe.isEmpty, "the browsed recording has no transcript text")
+        let editorQuery = AXDriver.Query(role: kAXTextAreaRole, text: probe)
+        let edit = try await segment(in: "msr.notes.transcriptMode", label: TranscriptMode.edit.rawValue)
+        try check(await ax.press(edit), "AXPress on Edit text failed")
+        try check(await ax.waitFor(editorQuery, timeout: 3) != nil, "no transcript editor after Edit text")
+        let read = try await segment(in: "msr.notes.transcriptMode", label: TranscriptMode.read.rawValue)
+        try check(await ax.press(read), "AXPress on Read failed")
+        try check(await ax.waitForAbsence(editorQuery, timeout: 3), "transcript editor still visible after Read")
+        log.append("Read/Edit toggled")
+
+        let review = try await segment(in: "msr.detail.tabs", label: RecordingDetailTab.review.rawValue)
+        await ax.press(review)
+        try check(await ax.waitUntil(timeout: 2) { self.viewModel.selectedDetailTab == .review }, "Review tab did not open")
+        let playQuery = AXDriver.Query(identifier: "msr.review.play")
+        let play = try require(await ax.waitFor(playQuery, timeout: 3), "play button (msr.review.play) not in AX tree")
+        try check(await ax.press(play), "AXPress on Play failed")
+        try check(await ax.waitUntil(timeout: 3) { self.viewModel.isPlaying }, "playback did not start (\(viewModel.statusMessage))")
+        try? await Task.sleep(for: .milliseconds(600))
+        let pause = try require(await ax.find(playQuery), "pause button not in AX tree")
+        try check(await ax.press(pause), "AXPress on Pause failed")
+        try check(await ax.waitUntil(timeout: 3) { !self.viewModel.isPlaying }, "playback did not pause")
+        let micCaptured = viewModel.workflowState.lockedSource != .system
+        if micCaptured {
+            try check(viewModel.activityNotice?.message.contains("headphones") == true
+                      || viewModel.activityNotice?.message == viewModel.L("Playback may be picked up by the microphone; use headphones."),
+                      "no headphones notice after playing during the session (\(viewModel.activityNotice?.message ?? "none"))")
+        }
+        log.append("play → pause (muted)\(micCaptured ? ", headphones notice" : "")")
+
+        let newName = "Renamed While Recording"
+        let field = try await openTitleField()
+        _ = try require(
+            await ax.setText(newName, on: field, in: window) { self.viewModel.renameDraft == newName },
+            "could not set the title field (\(ax.lastTextFailure))"
+        )
+        try await ensureEditing(field, in: window)
+        await ax.sendKey(.returnKey, to: window)
+        try check(await ax.waitUntil(timeout: 3) { self.viewModel.selectedRecording?.displayName == newName },
+                  "displayName is '\(viewModel.selectedRecording?.displayName ?? "nil")' after Return")
+        log.append("inline rename → '\(newName)'")
+
+        try check(viewModel.isRecording, "isRecording false after browsing (\(viewModel.workflowState))")
+        var stopQuery = recordQuery
+        stopQuery.exactText = "Stop Recording"
+        let stop = try require(await ax.find(stopQuery), "recording bar no longer shows 'Stop Recording'")
+        try check(await ax.press(stop), "AXPress on Stop Recording failed")
+        try check(await ax.waitUntil(timeout: 20) {
+            !self.viewModel.isRecording && self.viewModel.recordings.contains { !existing.contains($0.id) }
+        }, "recording did not finish (\(viewModel.statusMessage))")
+        let added = viewModel.recordings.filter { !existing.contains($0.id) }
+        try check(added.count == 1, "\(added.count) new recordings, expected exactly 1")
+        let saved = added[0]
+        try check(viewModel.selectedRecording?.id == other.id,
+                  "selection moved to '\(viewModel.selectedRecording?.displayName ?? "nil")' after Stop")
+        try check(viewModel.activityNotice?.openRecordingID == saved.id,
+                  "no 'Recording saved' notice with Open (\(viewModel.activityNotice?.message ?? "none"))")
+        let noticeText = viewModel.activityNotice?.message ?? ""
+        var openButton = await ax.waitFor(AXDriver.Query(identifier: "msr.notice.activity.open"), timeout: 2)
+        if openButton == nil {
+            openButton = await ax.find(AXDriver.Query(role: kAXButtonRole, exactText: viewModel.L("Open")))
+        }
+        log.append("Stop → 1 new recording, selection kept, notice '\(noticeText.prefix(40))' (Open \(openButton != nil ? "shown" : "missing"))")
+        try check(openButton != nil, "no Open button on the notice")
+
+        try check(latestJob(for: saved.id) == nil, "a transcription was queued although auto-transcribe was off in this step")
+        // Back to step 7's recording for steps 8–9.
+        viewModel.clearActivityNotice()
+        // Steps 8a–8e need a transcript: in skip-live mode step 7's recording has
+        // none, so stay on the fixture recording this step browsed to.
+        let home: RecordingItem? = homeID.flatMap { id in viewModel.recordings.first { $0.id == id } }
+        let homeHasTranscript: Bool = home.map { FileManager.default.fileExists(atPath: $0.transcriptURL.path) } ?? false
+        if let home, homeHasTranscript {
+            _ = try await select(home)
+        } else if let browsed = viewModel.recordings.first(where: { $0.id == other.id }) {
+            _ = try await select(browsed)
+        }
+        return log.joined(separator: "; ")
     }
 
     private func overflowMenuCopy() async throws -> String {
@@ -1440,6 +1603,9 @@ final class UIWalkthrough {
         do {
             let detail = try await body()
             record(name, ok: true, detail: detail)
+        } catch let skip as StepSkipped {
+            skipped += 1
+            Self.write("{\"step\":\(Self.json(name)),\"ok\":true,\"skipped\":true,\"detail\":\(Self.json(skip.detail))}")
         } catch let failure as StepFailure {
             record(name, ok: false, detail: failure.detail)
         } catch {
@@ -1457,7 +1623,7 @@ final class UIWalkthrough {
 
     private func finish() {
         cancellables.removeAll()
-        Self.write("{\"walkthrough\":\"done\",\"passed\":\(passed),\"failed\":\(failed)}")
+        Self.write("{\"walkthrough\":\"done\",\"passed\":\(passed),\"failed\":\(failed),\"skipped\":\(skipped)}")
         if environment["MSR_UI_SNAPSHOT_PATH"]?.isEmpty == false {
             return
         }

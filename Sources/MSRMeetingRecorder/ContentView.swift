@@ -47,6 +47,30 @@ struct ContentView: View {
         } message: { _ in
             Text("The audio, transcript and summary files will be removed.")
         }
+        // A sheet, not a dialog: recordings the provider may already have
+        // processed need an opt-in checkbox (off by default).
+        .sheet(isPresented: Binding(
+            get: { viewModel.retryAllFailedConfirmation != nil },
+            set: { if !$0 { viewModel.cancelRetryAllFailedTranscriptions() } }
+        )) {
+            if let summary = viewModel.retryAllFailedConfirmation {
+                RetryAllFailedSheet(viewModel: viewModel, summary: summary)
+            }
+        }
+        .confirmationDialog(
+            Text("Replace Transcript"),
+            isPresented: Binding(
+                get: { viewModel.rangeTranscriptionConfirmation != nil },
+                set: { if !$0 { viewModel.cancelRangeTranscription() } }
+            ),
+            titleVisibility: .visible,
+            presenting: viewModel.rangeTranscriptionConfirmation
+        ) { _ in
+            Button("Replace", role: .destructive) { viewModel.confirmRangeTranscription() }
+            Button("Cancel", role: .cancel) { viewModel.cancelRangeTranscription() }
+        } message: { confirmation in
+            Text(verbatim: viewModel.rangeTranscriptionMessage(confirmation))
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusRecordingSearch)) { _ in
             recordingSearchFocused = true
         }
@@ -104,12 +128,50 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
+    /// Session and recovery notices first (one at a time), then library and
+    /// AI activity (`activityNotice`) stacked below, so a recovery or playback
+    /// note never hides "Recording saved".
     private var notices: some View {
+        VStack(spacing: 0) {
+            sessionNotices
+            if let billing = viewModel.billingNotice {
+                dismissibleNotice(billing, severity: .error) { viewModel.clearBillingNotice() }
+            }
+            if let notice = viewModel.activityNotice {
+                activityBanner(notice)
+            }
+        }
+    }
+
+    private func activityBanner(_ notice: ActivityNotice) -> some View {
+        NoticeBanner(message: notice.message, severity: notice.severity)
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    if notice.openRecordingID != nil {
+                        Button("Open") { viewModel.openActivityNoticeRecording() }
+                            .controlSize(.small)
+                            .accessibilityIdentifier("msr.notice.activity.open")
+                    }
+                    Button { viewModel.clearActivityNotice() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.trailing, Theme.gutter)
+            }
+    }
+
+    @ViewBuilder
+    private var sessionNotices: some View {
         if !viewModel.recoveryMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             NoticeBanner(message: viewModel.recoveryMessage, severity: viewModel.recoveryNoticeSeverity)
         } else if let errorMessage = viewModel.workflowErrorMessage {
-            NoticeBanner(message: errorMessage, severity: .error)
+            dismissibleNotice(errorMessage, severity: .error) { viewModel.acknowledgeSessionFailure() }
         } else if let notice = viewModel.autoTranscribeNotice {
             dismissibleNotice(notice, severity: .warning) { viewModel.clearAutoTranscribeNotice() }
         } else if viewModel.lastAutoTitleNotice != nil || viewModel.lastAutoSummaryNotice != nil {
@@ -259,5 +321,42 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
         if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
         if !window.isMovableByWindowBackground { window.isMovableByWindowBackground = true }
         if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+    }
+}
+
+/// "Retry all failed" confirmation: what is sent where, and an opt-in for
+/// recordings the provider may already have processed (and billed).
+private struct RetryAllFailedSheet: View {
+    @ObservedObject var viewModel: AppViewModel
+    let summary: RetryAllFailedSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: viewModel.retryAllFailedTitle(summary))
+                .font(.headline)
+            Text(verbatim: viewModel.retryAllFailedMessage(summary))
+                .fixedSize(horizontal: false, vertical: true)
+            if !summary.possiblyProcessedIDs.isEmpty {
+                Toggle(isOn: Binding(
+                    get: { viewModel.retryAllFailedConfirmation?.includePossiblyProcessed ?? false },
+                    set: { viewModel.setRetryAllIncludesPossiblyProcessed($0) }
+                )) {
+                    Text(verbatim: viewModel.retryAllPossiblyProcessedLabel(summary))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("msr.retryAll.includePossiblyProcessed")
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { viewModel.cancelRetryAllFailedTranscriptions() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Retry All") { viewModel.confirmRetryAllFailedTranscriptions() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(summary.selectedIDs.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }

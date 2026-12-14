@@ -153,14 +153,14 @@ struct ParityTests {
         #expect(!StoragePath.isContained(link, in: folder.url))
     }
 
-    @Test func uploadEstimateUses96KbpsForUncompressedAudio() {
+    @Test func uploadEstimateUsesMono48KbpsForUncompressedAudio() {
         let estimate = AudioUploadEstimator.estimate(
             audioURL: URL(fileURLWithPath: "/tmp/demo.wav"),
             durationSeconds: 60,
             compressionEnabled: true
         )
         #expect(estimate.willCompress)
-        #expect(estimate.uploadBytes == 720_000)
+        #expect(estimate.uploadBytes == 360_000)
     }
 
     @Test func wavPreparationProducesTemporaryLowBitrateM4A() async throws {

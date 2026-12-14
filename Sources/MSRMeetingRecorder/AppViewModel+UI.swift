@@ -77,13 +77,23 @@ extension AppViewModel {
         return (text, status == .failed ? .warning : .progress, isAutomaticTranscription(for: recording))
     }
 
+    /// Queue-row text: the failure reason for failed jobs, the retry time for
+    /// jobs waiting for the network, the upload size while transcribing.
     func jobStatusText(for job: TranscriptionJob) -> String {
         switch job.status {
-        case .queued: "Queued"
-        case .running: "Transcribing"
-        case .failed: job.errorMessage ?? "Failed"
-        case .completed: "Completed"
-        case .cancelled: "Cancelled"
+        case .queued:
+            if isPausedForBilling(job) { return L("Paused: billing problem") }
+            if TranscriptionRetryPolicy.isWaitingForRetry(job), let next = job.nextAttemptAt {
+                return waitingForRetryText(retryAt: next)
+            }
+            return "Queued"
+        case .running:
+            guard let bytes = job.preparedBytes, bytes > 0 else { return "Transcribing" }
+            return L("Transcribing · %@", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        // Stored in English; known messages have a localized key.
+        case .failed: return job.errorMessage.map { L($0) } ?? "Failed"
+        case .completed: return "Completed"
+        case .cancelled: return "Cancelled"
         }
     }
 
@@ -103,8 +113,7 @@ extension AppViewModel {
 
     /// True while the selected recording's primary action is running or waiting.
     var isPrimaryActionBusy: Bool {
-        selectedRecordingIsTranscribing || selectedRecordingIsQueuedForTranscription || workflowState.isSummarizing
-            || selectedRecordingIsSummarizing
+        selectedRecordingIsTranscribing || selectedRecordingIsQueuedForTranscription || selectedRecordingIsSummarizing
     }
 
     /// What Read mode shows (`readModeTranscript`, cached in `AppViewModel`):

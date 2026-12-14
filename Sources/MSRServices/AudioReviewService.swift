@@ -7,12 +7,25 @@ public struct PreparedTranscriptionAudio: Sendable {
     public var usedUncompressedFallback: Bool
     public var warning: String?
     public var isTemporary: Bool
+    /// Whether the audio was transcoded to the compact upload format.
+    public var compressed: Bool
+    /// Size of the file that will be uploaded (`nil` when unknown).
+    public var preparedBytes: Int64?
 
-    public init(url: URL, usedUncompressedFallback: Bool = false, warning: String? = nil, isTemporary: Bool = false) {
+    public init(
+        url: URL,
+        usedUncompressedFallback: Bool = false,
+        warning: String? = nil,
+        isTemporary: Bool = false,
+        compressed: Bool = false,
+        preparedBytes: Int64? = nil
+    ) {
         self.url = url
         self.usedUncompressedFallback = usedUncompressedFallback
         self.warning = warning
         self.isTemporary = isTemporary
+        self.compressed = compressed
+        self.preparedBytes = preparedBytes
     }
 
     public func cleanUp() {
@@ -35,40 +48,107 @@ public enum AudioReviewError: Error, LocalizedError {
 }
 
 public enum TranscriptionAudioPreparer {
+    /// Prepares `sourceURL` for upload: trims it to `trimRange`, and with
+    /// `compressionEnabled` transcodes it to mono AAC at
+    /// `policy.targetBitRate` when `policy.shouldCompress` says it pays off
+    /// (uncompressed sources always; M4A/MP3 above 96 kbps and 2 minutes, such
+    /// as the app's own ~245 kbps stereo recordings).
+    ///
+    /// When transcoding fails the original file is uploaded instead (with a
+    /// warning); with a trim range the plain trim export is tried first. A
+    /// cancelled task throws `CancellationError` and never falls back. With
+    /// `limits`, audio longer or larger than the provider accepts (after
+    /// compression) throws `TranscriptionUploadLimitError` before any upload.
     public static func prepare(
         sourceURL: URL,
         durationSeconds: TimeInterval,
         trimRange: AudioTrimRange?,
-        compressionEnabled: Bool
+        compressionEnabled: Bool,
+        policy: UploadCompressionPolicy = .default,
+        limits: TranscriptionUploadLimits? = nil,
+        provider: AIProvider = .elevenLabs
     ) async throws -> PreparedTranscriptionAudio {
         let normalizedTrim = trimRange?.normalized(for: durationSeconds)
         let needsTrim = normalizedTrim.map { $0.startSeconds > 0.01 || $0.endSeconds < durationSeconds - 0.1 } ?? false
-        let needsCompression = compressionEnabled && !["m4a", "mp3"].contains(sourceURL.pathExtension.lowercased())
-        guard needsTrim || needsCompression else { return PreparedTranscriptionAudio(url: sourceURL) }
+        let uploadDuration: TimeInterval = needsTrim ? (normalizedTrim?.duration ?? durationSeconds) : durationSeconds
+        if let limits, let maximum = limits.maximumDurationSeconds, !limits.allows(durationSeconds: uploadDuration) {
+            throw TranscriptionUploadLimitError.tooLong(seconds: uploadDuration, limit: maximum, provider: provider)
+        }
+        let sourceBytes = fileSize(sourceURL) ?? 0
+        let needsCompression = policy.shouldCompress(
+            pathExtension: sourceURL.pathExtension,
+            fileBytes: sourceBytes,
+            durationSeconds: durationSeconds,
+            compressionEnabled: compressionEnabled
+        )
+        guard needsTrim || needsCompression else {
+            let prepared = PreparedTranscriptionAudio(url: sourceURL, preparedBytes: sourceBytes > 0 ? sourceBytes : nil)
+            try checkSize(prepared, limits: limits, provider: provider)
+            return prepared
+        }
 
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("msr-prepared-\(UUID().uuidString).m4a")
+        var prepared: PreparedTranscriptionAudio
         do {
             if needsCompression {
-                try await compressTo96KbpsM4A(
+                try await compressForUpload(
                     sourceURL: sourceURL,
                     destinationURL: output,
-                    trimRange: needsTrim ? normalizedTrim : nil
+                    trimRange: needsTrim ? normalizedTrim : nil,
+                    bitRate: policy.targetBitRate
                 )
             } else {
                 try await export(sourceURL: sourceURL, destinationURL: output, trimRange: needsTrim ? normalizedTrim : nil)
             }
-            return PreparedTranscriptionAudio(url: output, isTemporary: true)
+            prepared = PreparedTranscriptionAudio(
+                url: output, isTemporary: true, compressed: needsCompression, preparedBytes: fileSize(output)
+            )
         } catch {
             try? FileManager.default.removeItem(at: output)
             // A cancelled job must stop here rather than fall back to uploading the original audio.
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            if needsTrim { throw error }
-            return PreparedTranscriptionAudio(
-                url: sourceURL,
-                usedUncompressedFallback: true,
-                warning: "Upload compression failed; the original audio will be uploaded."
-            )
+            if needsTrim {
+                // Compression failed: the plain trim export still uploads only the chosen range.
+                guard needsCompression else { throw error }
+                do {
+                    try await export(sourceURL: sourceURL, destinationURL: output, trimRange: normalizedTrim)
+                } catch {
+                    try? FileManager.default.removeItem(at: output)
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                    throw error
+                }
+                prepared = PreparedTranscriptionAudio(
+                    url: output,
+                    usedUncompressedFallback: true,
+                    warning: "Upload compression failed; the trimmed range will be uploaded uncompressed.",
+                    isTemporary: true,
+                    preparedBytes: fileSize(output)
+                )
+            } else {
+                prepared = PreparedTranscriptionAudio(
+                    url: sourceURL,
+                    usedUncompressedFallback: true,
+                    warning: "Upload compression failed; the original audio will be uploaded.",
+                    preparedBytes: sourceBytes > 0 ? sourceBytes : nil
+                )
+            }
         }
+        do {
+            try checkSize(prepared, limits: limits, provider: provider)
+        } catch {
+            prepared.cleanUp()
+            throw error
+        }
+        return prepared
+    }
+
+    private static func checkSize(_ prepared: PreparedTranscriptionAudio, limits: TranscriptionUploadLimits?, provider: AIProvider) throws {
+        guard let limits, let bytes = prepared.preparedBytes, !limits.allows(bytes: bytes) else { return }
+        throw TranscriptionUploadLimitError.tooLarge(bytes: bytes, limit: limits.maximumBytes, provider: provider)
+    }
+
+    static func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
     }
 
     public static func saveTrimmedCopy(sourceURL: URL, destinationURL: URL, range: AudioTrimRange) async throws {
@@ -95,10 +175,13 @@ public enum TranscriptionAudioPreparer {
         }
     }
 
-    private static func compressTo96KbpsM4A(
+    /// Transcodes to mono AAC at `bitRate` (both channels of a stereo source
+    /// are mixed down, so neither side of a call is lost).
+    static func compressForUpload(
         sourceURL: URL,
         destinationURL: URL,
-        trimRange: AudioTrimRange?
+        trimRange: AudioTrimRange?,
+        bitRate: Int
     ) async throws {
         try? FileManager.default.removeItem(at: destinationURL)
         let asset = AVURLAsset(url: sourceURL)
@@ -114,15 +197,20 @@ public enum TranscriptionAudioPreparer {
         }
         let formatDescriptions = try await track.load(.formatDescriptions)
         let stream = formatDescriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
-        // The AAC encoder rejects 96 kbps below ~44.1 kHz ("Cannot Encode Media"), so low-rate sources
-        // (16/22.05 kHz phone or conferencing exports) are resampled by the reader before encoding.
+        // The AAC encoder rejects some bit rates below ~44.1 kHz ("Cannot Encode Media"), so low-rate
+        // sources (16/22.05 kHz phone or conferencing exports) are resampled by the reader before
+        // encoding. Mono AAC accepts 32–256 kbps at 44.1 and 48 kHz (`applicableEncodeBitRates`).
         let sourceRate = stream?.mSampleRate ?? 44_100
         let sampleRate = sourceRate < 44_100 ? 44_100 : min(48_000, sourceRate)
-        let channels = max(1, min(2, Int(stream?.mChannelsPerFrame ?? 1)))
+        let channels = 1
+        var monoLayout = AudioChannelLayout()
+        monoLayout.mChannelLayoutTag = kAudioChannelLayoutTag_Mono
+        let layoutData = Data(bytes: &monoLayout, count: MemoryLayout<AudioChannelLayout>.size)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: channels,
+            AVChannelLayoutKey: layoutData,
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
@@ -136,7 +224,8 @@ public enum TranscriptionAudioPreparer {
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: channels,
-            AVEncoderBitRateKey: 96_000
+            AVChannelLayoutKey: layoutData,
+            AVEncoderBitRateKey: bitRate
         ])
         guard writer.canAdd(input) else { throw AudioReviewError.exportUnavailable }
         writer.add(input)

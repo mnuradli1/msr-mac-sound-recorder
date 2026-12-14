@@ -362,3 +362,44 @@
 "Set up MSR…" = "Siapkan MSR…";
 "Walk through permissions, API keys and automation" = "Panduan izin, kunci API, dan otomatisasi";
 "Saving recording before quitting…" = "Menyimpan rekaman sebelum keluar…";
+
+/* 1.4B: use the app while recording; automatic transcription retry */
+"Open" = "Buka";
+"Retry All" = "Coba Lagi Semua";
+"Retry all failed" = "Coba lagi semua yang gagal";
+"Queue every failed transcription again" = "Antrekan lagi semua transkripsi yang gagal";
+"Retry All Failed Transcriptions…" = "Coba Lagi Semua Transkripsi yang Gagal…";
+"The folder can be changed after the current recording is saved." = "Folder dapat diubah setelah rekaman saat ini disimpan.";
+"Locked while recording: a different microphone applies to the next recording." = "Terkunci selama merekam: mikrofon lain berlaku untuk rekaman berikutnya.";
+"Save the current recording before changing the recordings folder." = "Simpan rekaman saat ini sebelum mengubah folder rekaman.";
+"Recording saved: %@" = "Rekaman disimpan: %@";
+"Playback may be picked up by the microphone; use headphones." = "Pemutaran dapat tertangkap oleh mikrofon; gunakan headphone.";
+"Waiting for network · retrying at %@" = "Menunggu jaringan · dicoba lagi pukul %@";
+"Waiting for network" = "Menunggu jaringan";
+"No failed transcription can be retried: the audio files are missing." = "Tidak ada transkripsi gagal yang dapat dicoba lagi: file audionya tidak ada.";
+"No failed transcriptions." = "Tidak ada transkripsi yang gagal.";
+"Retry 1 transcription?" = "Coba lagi 1 transkripsi?";
+"Retry %d transcriptions?" = "Coba lagi %d transkripsi?";
+"%d hours" = "%d jam";
+"1 hour" = "1 jam";
+"%d minutes" = "%d menit";
+"About %@ of audio will be sent to %@." = "Sekitar %@ audio akan dikirim ke %@.";
+"%d without audio will be skipped." = "%d tanpa audio akan dilewati.";
+"%d transcriptions queued" = "%d transkripsi diantrekan";
+"Transcribing · %@" = "Mentranskripsi · %@";
+"Paused: billing problem" = "Dijeda: masalah tagihan";
+"Resume queue" = "Lanjutkan antrean";
+"Run the paused transcriptions again after fixing billing" = "Jalankan lagi transkripsi yang dijeda setelah tagihan diperbaiki";
+"ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs menolak permintaan karena masalah tagihan (tagihan belum dibayar atau kuota habis). Perbaiki tagihan di akun ElevenLabs Anda, lalu coba lagi.";
+
+/* 1.4B review fixes */
+"The transcript changed while you were editing it. Your edits were kept in %@." = "Transkrip berubah saat Anda menyuntingnya. Suntingan Anda disimpan di %@.";
+"The summary changed while you were editing it. Your edits were kept in %@." = "Ringkasan berubah saat Anda menyuntingnya. Suntingan Anda disimpan di %@.";
+"A transcription is in progress. Quit anyway?" = "Transkripsi sedang berjalan. Tetap keluar?";
+"It may need to be sent again." = "Rekaman mungkin perlu dikirim ulang.";
+"Replace Transcript" = "Ganti Transkrip";
+"Replace" = "Ganti";
+"Replace the current transcript with a transcript of the selected range (%@–%@)?" = "Ganti transkrip saat ini dengan transkrip rentang yang dipilih (%@–%@)?";
+"Also retry %d recordings that may already have been processed (may be billed again)" = "Coba lagi juga %d rekaman yang mungkin sudah diproses (bisa ditagih lagi)";
+"The app quit while the provider was processing this recording. It may have been transcribed and billed. Press Retry to send it again." = "Aplikasi keluar saat penyedia sedang memproses rekaman ini. Rekaman mungkin sudah ditranskripsi dan ditagih. Tekan Coba Lagi untuk mengirimnya lagi.";
+"The app closed while this job was running; it was queued again." = "Aplikasi ditutup saat pekerjaan ini berjalan; pekerjaan dimasukkan lagi ke antrean.";

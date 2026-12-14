@@ -95,12 +95,25 @@ public struct LibraryFolderSnapshot: Equatable, Sendable {
                 String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
             }
             if name == "." || name == ".." { continue }
+            if isSessionCaptureFile(name) { continue }
             var info = stat()
             if fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
                 entries[name] = Entry(info)
             }
         }
         return LibraryFolderSnapshot(entries: entries)
+    }
+
+    /// Files a recording session writes while it runs (capture segments and
+    /// their raw `.caf` sidecars, the concatenated `.final-*` file, session
+    /// manifests, folder probes). They change constantly during a session and
+    /// are not part of the library, so they are left out of the snapshot: the
+    /// folder watcher never reloads for them. Library journals
+    /// (`.publish-`, `.delete-`, `.migrate-`) stay in.
+    public static func isSessionCaptureFile(_ name: String) -> Bool {
+        name.hasPrefix(".in-progress-") || name.hasPrefix(".final-")
+            || name.hasPrefix(".session-")
+            || name.hasPrefix(".msr-write-probe-")
     }
 
     public func contains(_ fileName: String) -> Bool {
