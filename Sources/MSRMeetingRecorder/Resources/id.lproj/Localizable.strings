@@ -391,3 +391,36 @@
 "Resume queue" = "Lanjutkan antrean";
 "Run the paused transcriptions again after fixing billing" = "Jalankan lagi transkripsi yang dijeda setelah tagihan diperbaiki";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs menolak permintaan karena masalah tagihan (tagihan belum dibayar atau kuota habis). Perbaiki tagihan di akun ElevenLabs Anda, lalu coba lagi.";
+
+// MARK: - Notes folder
+"Save meeting notes to a folder" = "Simpan catatan rapat ke folder";
+"Notes folder" = "Folder catatan";
+"No folder chosen" = "Belum ada folder yang dipilih";
+"Choose…" = "Pilih…";
+"Choose" = "Pilih";
+"Reveal folder" = "Tampilkan folder";
+"Write notes" = "Tulis catatan";
+"When the summary is ready" = "Saat ringkasan siap";
+"When the transcript is ready" = "Saat transkrip siap";
+"File name" = "Nama file";
+"Retry" = "Coba lagi";
+"%lld of %lld" = "%lld dari %lld";
+"Save All Existing Notes…" = "Simpan Semua Catatan yang Ada…";
+"Each meeting is saved as a Markdown note with YAML front matter (date, duration, speakers, tags). Works with an Obsidian vault folder. A note you edit in the folder is never overwritten: MSR saves its update next to it." = "Setiap rapat disimpan sebagai catatan Markdown dengan front matter YAML (tanggal, durasi, pembicara, tag). Bisa dipakai dengan folder vault Obsidian. Catatan yang Anda ubah di folder tidak pernah ditimpa: MSR menyimpan pembaruannya di sebelahnya.";
+"Notes you changed in the folder are kept; MSR writes its version next to them." = "Catatan yang Anda ubah di folder tetap disimpan; MSR menulis versinya di sebelahnya.";
+"Save Notes to Folder" = "Simpan Catatan ke Folder";
+"Choose the folder (or Obsidian vault) for meeting notes" = "Pilih folder (atau vault Obsidian) untuk catatan rapat";
+"Meeting notes will be saved to %@" = "Catatan rapat akan disimpan ke %@";
+"Weekly Sync" = "Rapat Mingguan";
+"Choose a notes folder in Settings first." = "Pilih folder catatan di Pengaturan terlebih dahulu.";
+"Saving notes to folder…" = "Menyimpan catatan ke folder…";
+"No recordings have notes to save yet." = "Belum ada rekaman yang memiliki catatan untuk disimpan.";
+"The notes folder “%@” is not available. Notes will be saved when it is back." = "Folder catatan “%@” tidak tersedia. Catatan akan disimpan saat folder itu tersedia lagi.";
+"Meeting notes could not be saved to the folder: %@" = "Catatan rapat tidak dapat disimpan ke folder: %@";
+"Notes saved to %@" = "Catatan disimpan ke %@";
+"“%@” was changed in the notes folder, so it was kept. The new notes are in “%@”." = "“%@” diubah di folder catatan, jadi tidak ditimpa. Catatan terbaru ada di “%@”.";
+"Notes folder available again; notes saved." = "Folder catatan tersedia lagi; catatan sudah disimpan.";
+"Saving notes to folder: %d of %d" = "Menyimpan catatan ke folder: %d dari %d";
+"Saved notes for %d of %d recordings to the folder." = "Catatan untuk %d dari %d rekaman disimpan ke folder.";
+"Save notes for 1 recording to the folder?" = "Simpan catatan untuk 1 rekaman ke folder?";
+"Save notes for %d recordings to the folder?" = "Simpan catatan untuk %d rekaman ke folder?";

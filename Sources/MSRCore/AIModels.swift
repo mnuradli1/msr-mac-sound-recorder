@@ -210,6 +210,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `.default` (`false`); settings saved before this key existed decode as
     /// `true` (an existing user upgrading never sees the first-run sheet).
     public var hasCompletedOnboarding: Bool
+    /// Writes each recording's meeting notes (Markdown + YAML front matter) to
+    /// the notes folder chosen in Settings (an Obsidian vault works). The
+    /// folder itself is a bookmark kept outside `AppSettings`. Defaults to `false`.
+    public var notesSyncEnabled: Bool
+    /// When a recording's note is written. Defaults to `.summaryReady`.
+    public var notesSyncWhen: NotesSyncTrigger
+    /// File name of each note (`{date}`, `{time}`, `{title}`), without `.md`.
+    public var notesFileNameTemplate: String
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -235,7 +243,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: false,
         windowWidth: 1_180,
         windowHeight: 760,
-        hasCompletedOnboarding: false
+        hasCompletedOnboarding: false,
+        notesSyncEnabled: false,
+        notesSyncWhen: .summaryReady,
+        notesFileNameTemplate: NotesFileNameTemplate.defaultTemplate
     )
 
     public init(
@@ -262,7 +273,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: Bool = false,
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        notesSyncEnabled: Bool = false,
+        notesSyncWhen: NotesSyncTrigger = .summaryReady,
+        notesFileNameTemplate: String = NotesFileNameTemplate.defaultTemplate
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -288,6 +302,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.notesSyncEnabled = notesSyncEnabled
+        self.notesSyncWhen = notesSyncWhen
+        self.notesFileNameTemplate = notesFileNameTemplate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +314,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case rememberCredentials, showMenuBarControl, globalShortcutEnabled, localAPIEnabled, windowWidth, windowHeight
         case showMenuBarTimer
         case hasCompletedOnboarding
+        case notesSyncEnabled
+        case notesSyncWhen
+        case notesFileNameTemplate
     }
 
     public init(from decoder: Decoder) throws {
@@ -330,6 +350,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // user: don't show the first-run sheet after an upgrade. Fresh installs
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        notesSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .notesSyncEnabled) ?? defaults.notesSyncEnabled
+        notesSyncWhen = (try? c.decodeIfPresent(NotesSyncTrigger.self, forKey: .notesSyncWhen)) ?? defaults.notesSyncWhen
+        notesFileNameTemplate = try c.decodeIfPresent(String.self, forKey: .notesFileNameTemplate) ?? defaults.notesFileNameTemplate
     }
 }
 

@@ -575,6 +575,7 @@ final class UIWalkthrough {
         await step("12-quick-recorder") { try await self.quickRecorder(window: window) }
         await step("13-onboarding") { try await self.onboarding() }
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
+        await step("18-notes-folder") { try await NotesFolderWalkthroughStep.run(viewModel: self.viewModel) }
     }
 
     private func sidebarSelection() async throws -> String {

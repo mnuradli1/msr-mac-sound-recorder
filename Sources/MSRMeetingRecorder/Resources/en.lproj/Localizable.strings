@@ -391,3 +391,36 @@
 "Resume queue" = "Resume queue";
 "Run the paused transcriptions again after fixing billing" = "Run the paused transcriptions again after fixing billing";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry.";
+
+// MARK: - Notes folder
+"Save meeting notes to a folder" = "Save meeting notes to a folder";
+"Notes folder" = "Notes folder";
+"No folder chosen" = "No folder chosen";
+"Choose…" = "Choose…";
+"Choose" = "Choose";
+"Reveal folder" = "Reveal folder";
+"Write notes" = "Write notes";
+"When the summary is ready" = "When the summary is ready";
+"When the transcript is ready" = "When the transcript is ready";
+"File name" = "File name";
+"Retry" = "Retry";
+"%lld of %lld" = "%lld of %lld";
+"Save All Existing Notes…" = "Save All Existing Notes…";
+"Each meeting is saved as a Markdown note with YAML front matter (date, duration, speakers, tags). Works with an Obsidian vault folder. A note you edit in the folder is never overwritten: MSR saves its update next to it." = "Each meeting is saved as a Markdown note with YAML front matter (date, duration, speakers, tags). Works with an Obsidian vault folder. A note you edit in the folder is never overwritten: MSR saves its update next to it.";
+"Notes you changed in the folder are kept; MSR writes its version next to them." = "Notes you changed in the folder are kept; MSR writes its version next to them.";
+"Save Notes to Folder" = "Save Notes to Folder";
+"Choose the folder (or Obsidian vault) for meeting notes" = "Choose the folder (or Obsidian vault) for meeting notes";
+"Meeting notes will be saved to %@" = "Meeting notes will be saved to %@";
+"Weekly Sync" = "Weekly Sync";
+"Choose a notes folder in Settings first." = "Choose a notes folder in Settings first.";
+"Saving notes to folder…" = "Saving notes to folder…";
+"No recordings have notes to save yet." = "No recordings have notes to save yet.";
+"The notes folder “%@” is not available. Notes will be saved when it is back." = "The notes folder “%@” is not available. Notes will be saved when it is back.";
+"Meeting notes could not be saved to the folder: %@" = "Meeting notes could not be saved to the folder: %@";
+"Notes saved to %@" = "Notes saved to %@";
+"“%@” was changed in the notes folder, so it was kept. The new notes are in “%@”." = "“%@” was changed in the notes folder, so it was kept. The new notes are in “%@”.";
+"Notes folder available again; notes saved." = "Notes folder available again; notes saved.";
+"Saving notes to folder: %d of %d" = "Saving notes to folder: %d of %d";
+"Saved notes for %d of %d recordings to the folder." = "Saved notes for %d of %d recordings to the folder.";
+"Save notes for 1 recording to the folder?" = "Save notes for 1 recording to the folder?";
+"Save notes for %d recordings to the folder?" = "Save notes for %d recordings to the folder?";
