@@ -46,3 +46,40 @@ jobs:
             dist/SHA256SUMS
             dist/provenance.json
             dist/msr.rb
+
+  ui-walkthrough:
+    # Accessibility-driven UI walkthrough (scripts/ui_walkthrough.sh) with the
+    # fake recorder and placeholder keys: no provider call, no TCC prompt.
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "16.2"
+      - name: Build debug
+        run: swift build
+      - name: Runner capabilities
+        run: |
+          echo "say voices: $(say -v '?' 2>/dev/null | wc -l | tr -d ' ')"
+          if say -o "$RUNNER_TEMP/say-probe.aiff" "probe" 2>&1 && [ -s "$RUNNER_TEMP/say-probe.aiff" ]; then
+            echo "say -o: ok"
+          else
+            echo "say -o: unavailable (fixture falls back to tones)"
+          fi
+      - name: UI walkthrough (skip live provider checks)
+        timeout-minutes: 12
+        env:
+          MSR_UI_SKIP_BUILD: "1"
+          MSR_UI_WALKTHROUGH_SKIP_LIVE: "1"
+          MSR_UI_WALKTHROUGH_TIMEOUT: "300"
+          MSR_UI_FIXTURE: ${{ runner.temp }}/msr-ui-fixture
+          MSR_UI_WALKTHROUGH_LOG_DIR: ${{ runner.temp }}/ui-walkthrough
+          MSR_UI_WALKTHROUGH_SNAPSHOT_DIR: ${{ runner.temp }}/ui-walkthrough
+        run: scripts/ui_walkthrough.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-walkthrough-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-walkthrough
+          if-no-files-found: warn

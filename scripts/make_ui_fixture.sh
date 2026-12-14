@@ -52,12 +52,35 @@ audio_duration() {
 
 speak() {
   local voice="$1" output="$2" text="$3"
-  if ! say -v "$voice" -o "$output" --file-format=m4af --data-format=aac "$text" 2>/dev/null; then
-    local aiff="${output%.m4a}.aiff"
-    say -v "$voice" -o "$aiff" "$text"
-    afconvert -f m4af -d aac "$aiff" "$output"
-    rm -f "$aiff"
+  if say -v "$voice" -o "$output" --file-format=m4af --data-format=aac "$text" 2>/dev/null && [[ -s "$output" ]]; then
+    return
   fi
+  local aiff="${output%.m4a}.aiff"
+  if say -v "$voice" -o "$aiff" "$text" 2>/dev/null && [[ -s "$aiff" ]] \
+     && afconvert -f m4af -d aac "$aiff" "$output" 2>/dev/null; then
+    rm -f "$aiff"
+    return
+  fi
+  rm -f "$aiff"
+  # No usable `say` (e.g. a headless CI host without voices): a tone WAV whose
+  # length follows the text (~15 chars/s) stands in for speech.
+  local wav="${output%.m4a}.wav"
+  python3 -I - "$wav" "${#text}" <<'PY'
+import math, struct, sys, wave
+path, chars = sys.argv[1], int(sys.argv[2])
+rate, seconds = 16000, max(2.0, chars / 15.0)
+with wave.open(path, "wb") as out:
+    out.setnchannels(1); out.setsampwidth(2); out.setframerate(rate)
+    frames = bytearray()
+    for i in range(int(rate * seconds)):
+        t = i / rate
+        envelope = 0.5 + 0.5 * math.sin(2 * math.pi * 3 * t)
+        frames += struct.pack("<h", int(8000 * envelope * math.sin(2 * math.pi * 220 * t)))
+    out.writeframes(bytes(frames))
+PY
+  afconvert -f m4af -d aac "$wav" "$output"
+  rm -f "$wav"
+  echo "make_ui_fixture: \`say\` unavailable, used a tone for $(basename "$output")" >&2
 }
 
 json_escape() {
