@@ -90,7 +90,8 @@ extension AppViewModel {
         case .running:
             guard let bytes = job.preparedBytes, bytes > 0 else { return "Transcribing" }
             return L("Transcribing · %@", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
-        case .failed: return job.errorMessage ?? "Failed"
+        // Stored in English; known messages have a localized key.
+        case .failed: return job.errorMessage.map { L($0) } ?? "Failed"
         case .completed: return "Completed"
         case .cancelled: return "Cancelled"
         }

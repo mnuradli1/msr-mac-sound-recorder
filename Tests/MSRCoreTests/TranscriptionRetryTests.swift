@@ -13,11 +13,15 @@ struct TranscriptionRetryTests {
 
     static let classificationTable: [(URLError.Code, Bool, TranscriptionFailureKind)] = [
         (URLError.Code.notConnectedToInternet, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
-        (URLError.Code.notConnectedToInternet, true, TranscriptionFailureKind.networkBeforeUploadCompleted),
-        (URLError.Code.cannotConnectToHost, true, TranscriptionFailureKind.networkBeforeUploadCompleted),
+        // H3: a code only narrows; once the whole upload was sent nothing is retry-safe.
+        (URLError.Code.notConnectedToInternet, true, TranscriptionFailureKind.networkAfterUploadCompleted),
+        (URLError.Code.cannotConnectToHost, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
+        (URLError.Code.cannotConnectToHost, true, TranscriptionFailureKind.networkAfterUploadCompleted),
         (URLError.Code.cannotFindHost, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
-        (URLError.Code.dnsLookupFailed, true, TranscriptionFailureKind.networkBeforeUploadCompleted),
+        (URLError.Code.dnsLookupFailed, true, TranscriptionFailureKind.networkAfterUploadCompleted),
         (URLError.Code.dataNotAllowed, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
+        (URLError.Code.dataNotAllowed, true, TranscriptionFailureKind.networkAfterUploadCompleted),
+        (URLError.Code.internationalRoamingOff, true, TranscriptionFailureKind.networkAfterUploadCompleted),
         (URLError.Code.networkConnectionLost, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
         (URLError.Code.networkConnectionLost, true, TranscriptionFailureKind.networkAfterUploadCompleted),
         (URLError.Code.timedOut, false, TranscriptionFailureKind.networkBeforeUploadCompleted),
@@ -381,6 +385,9 @@ struct TranscriptionQueueRetryTests {
         let recording = try fixture.addRecording(name: "Flaky meeting")
         await model.refreshLibrary()
         fixture.stub.set(.failure(.cannotConnectToHost), path: fixture.transcriptionPath)
+        // The path-change floor (M4) is covered by the pure policy tests.
+        model.pathChangeRetryMinimumDelay = 0
+        model.pathChangeRetryAttemptSpacing = 0
         model.select(recording)
         await model.transcribeSelected()
         #expect(await waitUntil { model.job(for: recording.id)?.automaticRetryCount == 1 })

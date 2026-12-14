@@ -81,7 +81,49 @@ public protocol RecordingLibraryServing: Sendable {
     func storeWaveformCache(_ samples: [Float], for recording: RecordingItem, scannedAudio: WaveformCacheFile.AudioStamp) throws -> Bool
 }
 
+/// Which editor's text a conflict copy keeps (`writeEditorConflictCopy`).
+public enum EditorConflictKind: String, Sendable {
+    case transcript
+    case summary
+}
+
+public extension RecordingItem {
+    /// File-name prefix of this recording's conflict copies of `kind`
+    /// (`<base>.transcript.conflict-<time>.txt`, `<base>.summary.conflict-<time>.md`).
+    func editorConflictFilePrefix(_ kind: EditorConflictKind) -> String {
+        "\(storageBaseName).\(kind.rawValue).conflict-"
+    }
+
+    /// Whether `fileName` is one of this recording's conflict copies.
+    func ownsEditorConflictFile(_ fileName: String) -> Bool {
+        fileName.hasPrefix(editorConflictFilePrefix(.transcript)) || fileName.hasPrefix(editorConflictFilePrefix(.summary))
+    }
+}
+
 public extension RecordingLibraryServing {
+    /// Writes editor text that could not be saved over a file changed
+    /// meanwhile next to the recording, as
+    /// `<base>.transcript.conflict-<yyyyMMdd-HHmmss>.txt` (or `.summary…md`);
+    /// `delete(_:)` removes these with the recording. Never overwrites a file.
+    @discardableResult
+    func writeEditorConflictCopy(_ text: String, kind: EditorConflictKind, for recording: RecordingItem, at date: Date) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: date)
+        let fileExtension = kind == .transcript ? "txt" : "md"
+        let prefix = recording.editorConflictFilePrefix(kind)
+        var url = recording.folderURL.appendingPathComponent("\(prefix)\(stamp).\(fileExtension)")
+        var index = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = recording.folderURL.appendingPathComponent("\(prefix)\(stamp)-\(index).\(fileExtension)")
+            index += 1
+        }
+        LibraryIO.begin(); defer { LibraryIO.end() }
+        try DurableFile.write(Data(text.utf8), to: url, fileManager: .default)
+        return url
+    }
+
     func loadWaveformCache(for recording: RecordingItem, bucketCount: Int) -> [Float]? {
         WaveformCacheFile.read(for: recording, bucketCount: bucketCount)
     }
@@ -684,7 +726,12 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
         LibraryIO.begin(); defer { LibraryIO.end() }
         try indexedWrite(removed: [recording.id], changed: { _ in [] }) {
             let item = try ensureImmutableStorage(recording)
-            let files = ownedURLs(for: item).flatMap { [$0.lastPathComponent, DurableFile.backupURL(for: $0).lastPathComponent] }
+            var files = ownedURLs(for: item).flatMap { [$0.lastPathComponent, DurableFile.backupURL(for: $0).lastPathComponent] }
+            // Conflict copies of the editors (`writeEditorConflictCopy`) go too.
+            let listing = (try? fileManager.contentsOfDirectory(atPath: folderURL.path)) ?? []
+            files += listing.filter { name in
+                (item.ownsEditorConflictFile(name) || recording.ownsEditorConflictFile(name)) && !files.contains(name)
+            }
             let operation = DeleteJournal(recordingID: item.id, fileNames: files)
             let journalURL = try deleteJournalURL(item.id)
             try write(operation, to: journalURL)

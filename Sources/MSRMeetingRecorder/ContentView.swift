@@ -47,19 +47,29 @@ struct ContentView: View {
         } message: { _ in
             Text("The audio, transcript and summary files will be removed.")
         }
+        // A sheet, not a dialog: recordings the provider may already have
+        // processed need an opt-in checkbox (off by default).
+        .sheet(isPresented: Binding(
+            get: { viewModel.retryAllFailedConfirmation != nil },
+            set: { if !$0 { viewModel.cancelRetryAllFailedTranscriptions() } }
+        )) {
+            if let summary = viewModel.retryAllFailedConfirmation {
+                RetryAllFailedSheet(viewModel: viewModel, summary: summary)
+            }
+        }
         .confirmationDialog(
-            viewModel.retryAllFailedConfirmation.map { viewModel.retryAllFailedTitle($0) } ?? "",
+            Text("Replace Transcript"),
             isPresented: Binding(
-                get: { viewModel.retryAllFailedConfirmation != nil },
-                set: { if !$0 { viewModel.cancelRetryAllFailedTranscriptions() } }
+                get: { viewModel.rangeTranscriptionConfirmation != nil },
+                set: { if !$0 { viewModel.cancelRangeTranscription() } }
             ),
             titleVisibility: .visible,
-            presenting: viewModel.retryAllFailedConfirmation
+            presenting: viewModel.rangeTranscriptionConfirmation
         ) { _ in
-            Button("Retry All") { viewModel.confirmRetryAllFailedTranscriptions() }
-            Button("Cancel", role: .cancel) { viewModel.cancelRetryAllFailedTranscriptions() }
-        } message: { summary in
-            Text(verbatim: viewModel.retryAllFailedMessage(summary))
+            Button("Replace", role: .destructive) { viewModel.confirmRangeTranscription() }
+            Button("Cancel", role: .cancel) { viewModel.cancelRangeTranscription() }
+        } message: { confirmation in
+            Text(verbatim: viewModel.rangeTranscriptionMessage(confirmation))
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusRecordingSearch)) { _ in
             recordingSearchFocused = true
@@ -311,5 +321,42 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
         if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
         if !window.isMovableByWindowBackground { window.isMovableByWindowBackground = true }
         if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+    }
+}
+
+/// "Retry all failed" confirmation: what is sent where, and an opt-in for
+/// recordings the provider may already have processed (and billed).
+private struct RetryAllFailedSheet: View {
+    @ObservedObject var viewModel: AppViewModel
+    let summary: RetryAllFailedSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: viewModel.retryAllFailedTitle(summary))
+                .font(.headline)
+            Text(verbatim: viewModel.retryAllFailedMessage(summary))
+                .fixedSize(horizontal: false, vertical: true)
+            if !summary.possiblyProcessedIDs.isEmpty {
+                Toggle(isOn: Binding(
+                    get: { viewModel.retryAllFailedConfirmation?.includePossiblyProcessed ?? false },
+                    set: { viewModel.setRetryAllIncludesPossiblyProcessed($0) }
+                )) {
+                    Text(verbatim: viewModel.retryAllPossiblyProcessedLabel(summary))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("msr.retryAll.includePossiblyProcessed")
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { viewModel.cancelRetryAllFailedTranscriptions() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Retry All") { viewModel.confirmRetryAllFailedTranscriptions() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(summary.selectedIDs.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }

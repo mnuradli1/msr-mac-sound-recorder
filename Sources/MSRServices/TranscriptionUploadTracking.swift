@@ -1,6 +1,19 @@
 import Foundation
 import MSRCore
 
+/// Upload milestones of a transcription request, reported to the caller of
+/// `ProviderAIService.transcribe(audioURL:provider:languageCode:uploadProgress:)`
+/// so the job can checkpoint them (relaunch must not re-send a job the
+/// provider may already have processed).
+public enum TranscriptionUploadEvent: Sendable, Equatable {
+    /// The request is about to be sent (once per attempt).
+    case started
+    /// The whole body was handed to the network, or the provider answered.
+    case completed
+}
+
+public typealias TranscriptionUploadProgressHandler = @Sendable (TranscriptionUploadEvent) -> Void
+
 /// Upload progress of one transcription request, from
 /// `urlSession(_:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:)`.
 /// One tracker per request (pass it as the task delegate).
@@ -15,11 +28,36 @@ final class UploadProgressTracker: NSObject, URLSessionTaskDelegate, @unchecked 
     private let knownBodyBytes: Int64?
     private var sent: Int64 = 0
     private var expected: Int64 = NSURLSessionTransferSizeUnknown
+    private let onEvent: TranscriptionUploadProgressHandler?
+    private var reportedCompletion = false
 
-    /// - Parameter bodyBytes: size of the request body, used when the task
-    ///   does not report an expected total.
-    init(bodyBytes: Int64?) {
+    /// - Parameters:
+    ///   - bodyBytes: size of the request body, used when the task does not
+    ///     report an expected total.
+    ///   - onEvent: told `.completed` once, when the body was fully sent (or
+    ///     `markResponseReceived()`); `.started` is reported by `begin()`.
+    init(bodyBytes: Int64?, onEvent: TranscriptionUploadProgressHandler? = nil) {
         knownBodyBytes = bodyBytes
+        self.onEvent = onEvent
+    }
+
+    /// Call right before the request is sent.
+    func begin() {
+        onEvent?(.started)
+    }
+
+    /// The provider answered: the body certainly reached it.
+    func markResponseReceived() {
+        reportCompletionOnce()
+    }
+
+    private func reportCompletionOnce() {
+        let first: Bool = lock.withLock {
+            guard !reportedCompletion else { return false }
+            reportedCompletion = true
+            return true
+        }
+        if first { onEvent?(.completed) }
     }
 
     func urlSession(
@@ -38,6 +76,7 @@ final class UploadProgressTracker: NSObject, URLSessionTaskDelegate, @unchecked 
             sent = max(sent, totalBytesSent)
             if totalBytesExpectedToSend > 0 { expected = totalBytesExpectedToSend }
         }
+        if onEvent != nil, uploadCompleted { reportCompletionOnce() }
     }
 
     var bytesSent: Int64 { lock.withLock { sent } }
@@ -48,10 +87,14 @@ final class UploadProgressTracker: NSObject, URLSessionTaskDelegate, @unchecked 
     }
 
     /// Whether the whole body was handed to the network. Unknown size counts
-    /// as complete, so an unknown state is never treated as retry-safe.
+    /// as complete, so an unknown state is never treated as retry-safe. With
+    /// a known size, nothing sent yet is never complete (a body smaller than
+    /// `completionMargin` is not "nearly sent" before its first byte).
     var uploadCompleted: Bool {
         guard let total = bytesExpected else { return true }
-        return bytesSent + Self.completionMargin >= total
+        let sentSoFar = bytesSent
+        guard sentSoFar > 0 else { return false }
+        return sentSoFar + Self.completionMargin >= total
     }
 }
 
@@ -107,11 +150,11 @@ public enum TranscriptionUploadLimitError: Error, LocalizedError, Sendable, Equa
         case let .tooLarge(bytes, limit, provider):
             let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             let maximum = ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
-            return "The audio to upload is \(size); \(provider.displayName) accepts files smaller than \(maximum). Trim the recording (Review → trim, Transcribe range) and transcribe it in parts."
+            return "The audio to upload is \(size); \(provider.displayName) accepts files smaller than \(maximum). This file exceeds the provider's limit: use the other provider, or a shorter copy made with Review → trim → Save trimmed copy…"
         case let .tooLong(seconds, limit, provider):
             let hours = String(format: "%.1f", seconds / 3_600)
             let maximum = String(format: "%.0f", limit / 3_600)
-            return "The audio is \(hours) hours long; \(provider.displayName) accepts up to \(maximum) hours per file. Trim the recording and transcribe it in parts."
+            return "The audio is \(hours) hours long; \(provider.displayName) accepts up to \(maximum) hours per file. This file exceeds the provider's limit: use the other provider, or a shorter copy made with Review → trim → Save trimmed copy…"
         }
     }
 }
@@ -122,8 +165,10 @@ public enum TranscriptionFailureClassifier {
         if let upload = error as? TranscriptionUploadError { return upload.failureKind }
         if error is TranscriptionUploadLimitError { return .fileTooLarge }
         if let urlError = error as? URLError {
-            // Progress unknown: a dropped connection is ambiguous.
-            return TranscriptionFailureKind.classify(urlErrorCode: urlError.code, uploadCompleted: true)
+            // Progress unknown: a dropped connection is ambiguous, while a
+            // connection that never opened cannot have sent anything.
+            let neverOpened = TranscriptionFailureKind.connectionNeverOpenedCodes.contains(urlError.code)
+            return TranscriptionFailureKind.classify(urlErrorCode: urlError.code, uploadCompleted: !neverOpened)
         }
         if case let .providerRejected(status, body)? = error as? ProviderError {
             if TranscriptionFailureKind.isBillingProblem(status: status, body: body) { return .billing }

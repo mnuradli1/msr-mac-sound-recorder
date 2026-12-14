@@ -36,10 +36,32 @@ struct ActivityNotice: Equatable, Identifiable {
 
 /// What "Retry all failed" would send, for its confirmation.
 struct RetryAllFailedSummary: Equatable {
+    /// Retried by default (nothing reached the provider, or it refused).
     var recordingIDs: [UUID]
     var totalSeconds: TimeInterval
     var skippedWithoutAudio: Int
     var providerName: String
+    /// Failed after the upload completed or while it was being processed
+    /// (`TranscriptionFailureKind.mayHaveBeenProcessed`): the provider may
+    /// already have transcribed and billed them. Only retried when
+    /// `includePossiblyProcessed` (the confirmation's checkbox, off by default).
+    var possiblyProcessedIDs: [UUID] = []
+    var possiblyProcessedSeconds: TimeInterval = 0
+    var includePossiblyProcessed = false
+
+    /// The recordings that "Retry" would queue now.
+    var selectedIDs: [UUID] { includePossiblyProcessed ? recordingIDs + possiblyProcessedIDs : recordingIDs }
+    var selectedSeconds: TimeInterval { includePossiblyProcessed ? totalSeconds + possiblyProcessedSeconds : totalSeconds }
+}
+
+/// "Transcribe range" over an existing transcript, until the user confirms
+/// replacing it (a range transcript is never merged into the old one).
+struct RangeTranscriptionConfirmation: Equatable {
+    var recordingID: UUID
+    var startSeconds: TimeInterval
+    var endSeconds: TimeInterval
+    /// `nil`: the whole recording.
+    var trimRange: AudioTrimRange?
 }
 
 struct SetupHealthItem: Identifiable, Equatable {
@@ -74,10 +96,16 @@ final class AppViewModel: ObservableObject {
     /// Providers whose account has a billing problem: their queued jobs stay
     /// queued ("Paused: billing problem") until `resumeTranscriptionQueue()`.
     @Published private(set) var billingPausedProviders: Set<AIProvider> = []
+    /// When each billing pause began; persisted (`BillingPauseStore`) so a
+    /// relaunch does not send the paused jobs again, and lifted after 24 h.
+    private var billingPausedSince: [AIProvider: Date] = [:]
     /// One dismissible banner for a billing problem (not one per job).
     @Published var billingNotice: String?
     /// Set by "Retry all failed" until the user confirms or cancels.
     @Published var retryAllFailedConfirmation: RetryAllFailedSummary?
+    /// Set by "Transcribe range" over an existing transcript until the user
+    /// confirms replacing it or cancels.
+    @Published var rangeTranscriptionConfirmation: RangeTranscriptionConfirmation?
     @Published var statusMessage = "Ready" {
         didSet {
             guard statusMessage != oldValue else { return }
@@ -172,6 +200,7 @@ final class AppViewModel: ObservableObject {
     private var autoSummaryTasks: [UUID: Task<Void, Never>] = [:]
 
     private let settingsStore = UserDefaultsSettingsStore()
+    private let billingPauseStore: BillingPauseStore
     private let keyStore: APIKeyStore
     private let credentialValidator = CredentialValidator()
     private let recorder: AudioRecording
@@ -259,6 +288,29 @@ final class AppViewModel: ObservableObject {
     /// What `loadSelectedSidecars()` last loaded; `loadRecordings()` only reloads
     /// the selection's sidecars (and so resets trims and unsaved edits) when this changes.
     private var lastLoadedSidecarStamp: SidecarStamp?
+    /// The recording whose text the transcript and summary editors hold.
+    private(set) var editorRecordingID: UUID?
+    /// The user typed in the transcript (summary) editor since its text was
+    /// last loaded, published or saved. Set only by `userEditedTranscript()`
+    /// / `userEditedSummary()` (the editors' bindings), never by programmatic
+    /// assignments (`setEditorText`); a flush writes only a dirty editor.
+    private(set) var transcriptDirty = false
+    private(set) var summaryDirty = false
+    /// Modification dates of the transcript and summary files the editors'
+    /// text is based on. A flush whose file changed since (a transcript
+    /// published, an external edit) never overwrites it: the user's text goes
+    /// to a conflict copy instead (`saveEditorConflict`).
+    private var editorTranscriptBaseModified: Date?
+    private var editorSummaryBaseModified: Date?
+    /// The conflict copy holding the editor's text after its file changed
+    /// underneath it. Until the editor is loaded again (`setEditorText`),
+    /// further edits go to this copy, never over the file, and a library
+    /// reload keeps the editor's text.
+    private(set) var transcriptConflictURL: URL?
+    private(set) var summaryConflictURL: URL?
+    /// The user typed in an editor during the current recording session;
+    /// finalize then keeps the selection (like `userNavigatedDuringSession`).
+    private var userEditedDuringSession = false
     /// A capture failure reported while the session was still `.starting`;
     /// handled as soon as the session reaches `.recording`.
     private var pendingCaptureFailure: Error?
@@ -279,6 +331,13 @@ final class AppViewModel: ObservableObject {
     private var networkPathMonitor: NWPathMonitor?
     /// The last connectivity reported by `networkPathMonitor` (`true` until it reports).
     private(set) var networkAvailable = true
+    /// When the network path last changed (`networkPathChanged`): a
+    /// "never connected" failure soon after does not use up a retry.
+    private(set) var lastNetworkPathChangeAt: Date?
+    /// How close a path change (or wake) may bring a waiting retry:
+    /// `TranscriptionRetryPolicy.retryDateAfterPathChange` limits. Tests shorten them.
+    var pathChangeRetryMinimumDelay: TimeInterval = TranscriptionRetryPolicy.pathChangeMinimumDelay
+    var pathChangeRetryAttemptSpacing: TimeInterval = TranscriptionRetryPolicy.pathChangeAttemptSpacing
 
     /// - Parameter recorder: the capture engine. `nil` uses `MeetingAudioRecorder`,
     ///   or, for development, `FileReplayRecorder` when the environment variable
@@ -293,8 +352,10 @@ final class AppViewModel: ObservableObject {
         libraryFactory: @escaping (URL) -> any RecordingLibraryServing = { RecordingLibrary(folderURL: $0) },
         recordingsFolderOverride: URL? = nil,
         keyStore: APIKeyStore? = nil,
-        aiService: ProviderAIService? = nil
+        aiService: ProviderAIService? = nil,
+        billingPauseDefaults: UserDefaults = .standard
     ) {
+        billingPauseStore = BillingPauseStore(defaults: billingPauseDefaults)
         let loadedSettings = settingsStore.load()
         settings = loadedSettings
         lastAppliedSettings = loadedSettings
@@ -782,6 +843,11 @@ final class AppViewModel: ObservableObject {
         }
         startLibraryWatcher()
         startNetworkMonitor()
+        // Automated runs (scenarios, snapshots, a library folder from the
+        // environment) never pick up the user's pause.
+        if recordingsFolderOverride == nil, !Self.isAutomatedRun {
+            restoreBillingPauses()
+        }
         // Off the main actor: the window stays responsive while a large library loads.
         await refreshLibrary()
         markInterruptedTranscriptionJobs()
@@ -1017,7 +1083,89 @@ final class AppViewModel: ObservableObject {
 
     /// Whether the editors hold text not written to disk yet.
     private var hasUnsavedEdits: Bool {
-        transcriptAutosaveTask != nil || summaryAutosaveTask != nil
+        transcriptDirty || summaryDirty
+    }
+
+    /// The one path for programmatic editor text (loads, published
+    /// transcripts, generated summaries): sets each non-`nil` field, clears its
+    /// dirty flag and records the file state the text is based on. Switching
+    /// to another recording clears both flags.
+    func setEditorText(transcript: String?, summary: String?, for recording: RecordingItem?) {
+        if editorRecordingID != recording?.id {
+            transcriptDirty = false
+            summaryDirty = false
+            editorTranscriptBaseModified = nil
+            editorSummaryBaseModified = nil
+            transcriptConflictURL = nil
+            summaryConflictURL = nil
+        }
+        editorRecordingID = recording?.id
+        if let transcript {
+            transcriptText = transcript
+            transcriptDirty = false
+            transcriptConflictURL = nil
+            editorTranscriptBaseModified = recording.flatMap { Self.modificationDate($0.transcriptURL) }
+        }
+        if let summary {
+            summaryText = summary
+            summaryDirty = false
+            summaryConflictURL = nil
+            editorSummaryBaseModified = recording.flatMap { Self.modificationDate($0.summaryURL) }
+        }
+    }
+
+    /// The transcript editor's binding: the user changed the text.
+    func userEditedTranscript() {
+        scheduleTranscriptAutosave()
+    }
+
+    /// The summary editor's binding: the user changed the text.
+    func userEditedSummary() {
+        scheduleSummaryAutosave()
+    }
+
+    /// The recording the editors belong to (the selection, normally).
+    private var editorRecording: RecordingItem? {
+        guard let id = editorRecordingID ?? selectedRecording?.id else { return nil }
+        if selectedRecording?.id == id { return selectedRecording }
+        return recordings.first { $0.id == id }
+    }
+
+    nonisolated private static func modificationDate(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    /// Keeps text the user typed when the file under it changed meanwhile:
+    /// writes it next to the recording (`…transcript.conflict-<time>.txt`,
+    /// deleted with the recording) and says so. Nothing on disk is overwritten.
+    @discardableResult
+    private func saveEditorConflict(_ text: String, kind: EditorConflictKind, for recording: RecordingItem) -> URL? {
+        // Already diverged: keep updating the same copy.
+        if let existing = kind == .transcript ? transcriptConflictURL : summaryConflictURL {
+            do {
+                // Atomic replace without a `.bak` (the copy is itself the backup).
+                try LibraryIO.serialized { try Data(text.utf8).write(to: existing, options: .atomic) }
+                noteOwnLibraryWrites([existing])
+                return existing
+            } catch {
+                reportLibraryOutcome(.failure(error.localizedDescription))
+                return nil
+            }
+        }
+        do {
+            let url = try library().writeEditorConflictCopy(text, kind: kind, for: recording, at: Date())
+            noteOwnLibraryWrites([url])
+            if kind == .transcript { transcriptConflictURL = url } else { summaryConflictURL = url }
+            let message = kind == .transcript
+                ? L("The transcript changed while you were editing it. Your edits were kept in %@.", url.lastPathComponent)
+                : L("The summary changed while you were editing it. Your edits were kept in %@.", url.lastPathComponent)
+            activityNotice = ActivityNotice(severity: .warning, message: message)
+            statusMessage = message
+            return url
+        } catch {
+            reportLibraryOutcome(.failure(error.localizedDescription))
+            return nil
+        }
     }
 
     private enum LibraryOutcome {
@@ -1054,11 +1202,45 @@ final class AppViewModel: ObservableObject {
         select(recording)
     }
 
-    /// Dismisses the banner of a failed session (start, pause or save);
-    /// the session code path that owns `workflowState` resets it to idle.
+    /// Dismisses the banner of a failed session (start, pause, resume or
+    /// save). A session still held in memory (a failed resume or finalize
+    /// keeps its clock and manifest) is first handed to recovery, the path
+    /// designed for it: capture stopped, manifest saved as failed (it lists
+    /// every segment), the in-memory session cleared, then
+    /// `recoverInterruptedRecordings()` publishes it. Otherwise a later sleep
+    /// or Stop would save only the completed segments and drop the manifest.
     func acknowledgeSessionFailure() {
         guard case .failed = workflowState else { return }
+        guard recordingSessionClock != nil || currentSessionManifest != nil else {
+            workflowState = selectedRecording == nil ? .ready : .saved
+            return
+        }
+        sessionHandoffTask = Task { @MainActor [weak self] in
+            await self?.handFailedSessionToRecovery()
+        }
+    }
+
+    /// The `acknowledgeSessionFailure()` hand-off in flight (tests await it).
+    private(set) var sessionHandoffTask: Task<Void, Never>?
+
+    private func handFailedSessionToRecovery() async {
+        await recordingActions.waitUntilIdle()
+        guard case .failed = workflowState else { return }
+        if recorder.isRecording { try? await recorder.stop() }
+        if var manifest = currentSessionManifest {
+            if manifest.state != .failed {
+                manifest.state = .failed
+                manifest.recoveryNote = manifest.recoveryNote ?? workflowErrorMessage
+            }
+            manifest.updatedAt = Date()
+            try? manifestStore().save(manifest)
+        }
+        stopRecordingTimer()
+        clearRecordingSession()
+        resetSignalLevels()
+        recoveryMessageIsCaptureFailure = false
         workflowState = selectedRecording == nil ? .ready : .saved
+        await recoverInterruptedRecordings()
     }
 
     func showInFinder(_ recording: RecordingItem? = nil) {
@@ -1442,6 +1624,7 @@ final class AppViewModel: ObservableObject {
         pendingCaptureFailure = nil
         autoTranscribeNotice = nil
         userNavigatedDuringSession = false
+        userEditedDuringSession = false
         playbackNoticeShownThisSession = false
         // A device chosen during the previous session applies from now on.
         recorder.setMicrophoneDeviceUID(settings.microphoneDeviceID)
@@ -1747,8 +1930,11 @@ final class AppViewModel: ObservableObject {
             // Published before auto-transcribe queues the job (below).
             await refreshLibrary()
             let published = recordings.first(where: { $0.id == recording.id }) ?? recording
-            // Read after the reload: a selection or edit made while it ran counts too.
+            // Read after the reload: a selection or edit made while it ran
+            // counts too. So does playback (switching would end it) and any
+            // edit typed during the session, even one already saved.
             let keepSelection = wasEditing || hasUnsavedEdits || userNavigatedDuringSession
+                || userEditedDuringSession || playback.isPlaying
             flushPendingEdits()
             if keepSelection, let current = selectedRecording, current.id != recording.id {
                 activityNotice = ActivityNotice(
@@ -1762,6 +1948,7 @@ final class AppViewModel: ObservableObject {
                 preparePlayback(for: recording)
             }
             userNavigatedDuringSession = false
+            userEditedDuringSession = false
             workflowState = .saved
             statusMessage = segmentURLs.count > 1 ? "Recording saved from \(segmentURLs.count) segments" : "Recording saved"
             if recoveryMessageIsCaptureFailure {
@@ -1900,9 +2087,8 @@ final class AppViewModel: ObservableObject {
                 summaryAutosaveTask?.cancel()
                 summaryAutosaveTask = nil
                 selectedRecording = nil
-                transcriptText = ""
+                setEditorText(transcript: "", summary: "", for: nil)
                 transcriptSegments = []
-                summaryText = ""
                 selectedTranscriptionJob = nil
             }
             // Gone from the list at once; the job files and the full reload
@@ -1946,14 +2132,45 @@ final class AppViewModel: ObservableObject {
         enqueueTranscription(recording: selectedRecording, replacingExistingTranscript: replacingExistingTranscript)
     }
 
+    /// Transcribes the trim range. Over an existing transcript it first asks
+    /// (`rangeTranscriptionConfirmation`): the range transcript replaces the
+    /// whole transcript, and is never merged into it.
     func transcribeSelectedRange() {
         guard let selectedRecording else { return }
         let fullRange = trimStartSeconds <= 0.01 && trimEndSeconds >= selectedRecording.durationSeconds - 0.1
-        enqueueTranscription(
-            recording: selectedRecording,
-            replacingExistingTranscript: hasTranscript,
-            trimRange: fullRange ? nil : AudioTrimRange(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+        let range = fullRange ? nil : AudioTrimRange(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
+        guard hasTranscript else {
+            enqueueTranscription(recording: selectedRecording, replacingExistingTranscript: false, trimRange: range)
+            return
+        }
+        rangeTranscriptionConfirmation = RangeTranscriptionConfirmation(
+            recordingID: selectedRecording.id,
+            startSeconds: range?.startSeconds ?? 0,
+            endSeconds: range?.endSeconds ?? selectedRecording.durationSeconds,
+            trimRange: range
         )
+    }
+
+    /// "Replace the current transcript with a transcript of the selected range (00:10–01:20)?"
+    func rangeTranscriptionMessage(_ confirmation: RangeTranscriptionConfirmation) -> String {
+        L(
+            "Replace the current transcript with a transcript of the selected range (%@–%@)?",
+            formatClock(confirmation.startSeconds),
+            formatClock(confirmation.endSeconds)
+        )
+    }
+
+    /// "Replace" in the range confirmation.
+    func confirmRangeTranscription() {
+        guard let confirmation = rangeTranscriptionConfirmation else { return }
+        rangeTranscriptionConfirmation = nil
+        guard let recording = recordings.first(where: { $0.id == confirmation.recordingID })
+            ?? (selectedRecording?.id == confirmation.recordingID ? selectedRecording : nil) else { return }
+        enqueueTranscription(recording: recording, replacingExistingTranscript: true, trimRange: confirmation.trimRange)
+    }
+
+    func cancelRangeTranscription() {
+        rangeTranscriptionConfirmation = nil
     }
 
     func retranscribeSelected() async {
@@ -1962,10 +2179,25 @@ final class AppViewModel: ObservableObject {
 
     func retryTranscription(recordingID: UUID) {
         guard let recording = recordings.first(where: { $0.id == recordingID }) else { return }
+        requeue(recording: recording, from: jobReadingDiskIfNeeded(for: recordingID))
+    }
+
+    /// Queues `recording` again like its previous job: the same trim range,
+    /// and replacing the transcript when that job did or one exists now.
+    @discardableResult
+    private func requeue(recording: RecordingItem, from previous: TranscriptionJob?) -> Bool {
         let hasExistingTranscript = !readTextIfExists(at: recording.transcriptURL)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
-        enqueueTranscription(recording: recording, replacingExistingTranscript: hasExistingTranscript)
+        let trimRange: AudioTrimRange? = previous.flatMap { job in
+            guard let end = job.trimEndSeconds else { return nil }
+            return AudioTrimRange(startSeconds: job.trimStartSeconds ?? 0, endSeconds: end)
+        }
+        return enqueueTranscription(
+            recording: recording,
+            replacingExistingTranscript: (previous?.replacingExistingTranscript ?? false) || hasExistingTranscript,
+            trimRange: trimRange
+        )
     }
 
     func cancelTranscription(recordingID: UUID) {
@@ -2085,11 +2317,12 @@ final class AppViewModel: ObservableObject {
             summaryProviderByRecording[targetID] = provider
             noteSidecarsChanged(for: written, written: [written.summaryURL])
             if RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: targetID, selectedID: self.selectedRecording?.id) {
-                summaryText = decoded.markdown
+                // The user asked for it: the generated summary replaces the editor's text.
+                summaryAutosaveTask?.cancel()
+                summaryAutosaveTask = nil
+                setEditorText(transcript: nil, summary: decoded.markdown, for: self.selectedRecording ?? written)
                 // Our own write: the next library refresh must not reload over it.
-                if lastLoadedSidecarStamp?.recordingID == targetID, let current = self.selectedRecording {
-                    lastLoadedSidecarStamp = sidecarStamp(for: current)
-                }
+                noteOwnSidecarWrite(for: written, summary: true)
                 updateExportPreview()
             }
             reportLibraryOutcome(.success(L("Summary ready via %@", provider.displayName)))
@@ -2335,13 +2568,20 @@ final class AppViewModel: ObservableObject {
         } catch { reportLibraryOutcome(.failure(error.localizedDescription)) }
     }
 
+    /// The user edited the transcript (`userEditedTranscript()`): marks it
+    /// dirty unless it matches the file again, and saves it shortly.
     func scheduleTranscriptAutosave() {
         transcriptAutosaveTask?.cancel()
-        if let recording = selectedRecording,
-           ((try? String(contentsOf: recording.transcriptURL, encoding: .utf8)) ?? "") == transcriptText {
+        transcriptAutosaveTask = nil
+        if editorRecordingID == nil { editorRecordingID = selectedRecording?.id }
+        guard let recording = editorRecording else { return }
+        if transcriptConflictURL == nil, readTextIfExists(at: recording.transcriptURL) == transcriptText {
+            transcriptDirty = false
             transcriptSaveMessage = ""
             return
         }
+        transcriptDirty = true
+        if needsFinalizeBeforeQuit { userEditedDuringSession = true }
         transcriptSaveMessage = "Unsaved changes"
         transcriptAutosaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(750))
@@ -2351,23 +2591,44 @@ final class AppViewModel: ObservableObject {
         updateExportPreview()
     }
 
+    /// Writes the transcript editor's text, only when the user edited it
+    /// (`transcriptDirty`) and only to the recording it belongs to. When the
+    /// file changed since the text was loaded (a transcript was published,
+    /// another app edited it), the file is kept and the text goes to a
+    /// conflict copy (`saveEditorConflict`).
     func flushTranscriptEdits() {
         transcriptAutosaveTask?.cancel()
         transcriptAutosaveTask = nil
-        guard let recording = selectedRecording else { return }
-        if transcriptText.isEmpty, !FileManager.default.fileExists(atPath: recording.transcriptURL.path) { return }
-        if (try? String(contentsOf: recording.transcriptURL, encoding: .utf8)) == transcriptText {
+        guard transcriptDirty, let recording = editorRecording else { return }
+        if transcriptConflictURL != nil {
+            // The editor diverged from the file: edits update its conflict copy only.
+            saveEditorConflict(transcriptText, kind: .transcript, for: recording)
+            transcriptDirty = false
+            transcriptSaveMessage = ""
+            return
+        }
+        let onDisk = try? String(contentsOf: recording.transcriptURL, encoding: .utf8)
+        if onDisk == transcriptText || (transcriptText.isEmpty && onDisk == nil) {
+            transcriptDirty = false
+            editorTranscriptBaseModified = Self.modificationDate(recording.transcriptURL)
+            transcriptSaveMessage = ""
+            return
+        }
+        if Self.modificationDate(recording.transcriptURL) != editorTranscriptBaseModified {
+            saveEditorConflict(transcriptText, kind: .transcript, for: recording)
+            transcriptDirty = false
+            editorTranscriptBaseModified = Self.modificationDate(recording.transcriptURL)
             transcriptSaveMessage = ""
             return
         }
         do {
             let updated = try library().writeTranscript(transcriptText, for: recording)
-            selectedRecording = updated
+            if selectedRecording?.id == updated.id { selectedRecording = updated }
             noteSidecarsChanged(for: updated, written: [updated.transcriptURL])
+            transcriptDirty = false
+            editorTranscriptBaseModified = Self.modificationDate(updated.transcriptURL)
             // Our own write: the next library refresh must not reload over it.
-            if lastLoadedSidecarStamp?.recordingID == updated.id {
-                lastLoadedSidecarStamp = sidecarStamp(for: updated)
-            }
+            noteOwnSidecarWrite(for: updated, previous: recording, transcript: true)
             transcriptSaveMessage = "Saved"
         } catch {
             transcriptSaveMessage = "Save failed"
@@ -2375,12 +2636,18 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// The user edited the summary (`userEditedSummary()`).
     func scheduleSummaryAutosave() {
         summaryAutosaveTask?.cancel()
-        if let recording = selectedRecording,
-           ((try? String(contentsOf: recording.summaryURL, encoding: .utf8)) ?? "") == summaryText {
+        summaryAutosaveTask = nil
+        if editorRecordingID == nil { editorRecordingID = selectedRecording?.id }
+        guard let recording = editorRecording else { return }
+        if summaryConflictURL == nil, readTextIfExists(at: recording.summaryURL) == summaryText {
+            summaryDirty = false
             return
         }
+        summaryDirty = true
+        if needsFinalizeBeforeQuit { userEditedDuringSession = true }
         summaryAutosaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled else { return }
@@ -2389,19 +2656,57 @@ final class AppViewModel: ObservableObject {
         updateExportPreview()
     }
 
+    /// `flushTranscriptEdits()` for the summary editor.
     func flushSummaryEdits() {
         summaryAutosaveTask?.cancel()
         summaryAutosaveTask = nil
-        guard let recording = selectedRecording else { return }
-        if summaryText.isEmpty, !FileManager.default.fileExists(atPath: recording.summaryURL.path) { return }
-        if (try? String(contentsOf: recording.summaryURL, encoding: .utf8)) == summaryText { return }
+        guard summaryDirty, let recording = editorRecording else { return }
+        if summaryConflictURL != nil {
+            saveEditorConflict(summaryText, kind: .summary, for: recording)
+            summaryDirty = false
+            return
+        }
+        let onDisk = try? String(contentsOf: recording.summaryURL, encoding: .utf8)
+        if onDisk == summaryText || (summaryText.isEmpty && onDisk == nil) {
+            summaryDirty = false
+            editorSummaryBaseModified = Self.modificationDate(recording.summaryURL)
+            return
+        }
+        if Self.modificationDate(recording.summaryURL) != editorSummaryBaseModified {
+            saveEditorConflict(summaryText, kind: .summary, for: recording)
+            summaryDirty = false
+            editorSummaryBaseModified = Self.modificationDate(recording.summaryURL)
+            return
+        }
         do {
             let updated = try library().writeSummary(summaryText, for: recording)
             noteSidecarsChanged(for: updated, written: [updated.summaryURL])
-            if lastLoadedSidecarStamp?.recordingID == recording.id {
-                lastLoadedSidecarStamp = sidecarStamp(for: recording)
-            }
+            summaryDirty = false
+            editorSummaryBaseModified = Self.modificationDate(updated.summaryURL)
+            noteOwnSidecarWrite(for: updated, previous: recording, summary: true)
         } catch { statusMessage = error.localizedDescription }
+    }
+
+    /// After the app itself wrote some of `recording`'s sidecars: the loaded
+    /// stamp takes the new dates of exactly those files, so the next library
+    /// refresh does not reload over them while a change to another file still
+    /// shows. A write that moved the recording (legacy migration) re-stamps all.
+    private func noteOwnSidecarWrite(
+        for recording: RecordingItem,
+        previous: RecordingItem? = nil,
+        transcript: Bool = false,
+        summary: Bool = false,
+        segments: Bool = false
+    ) {
+        guard var stamp = lastLoadedSidecarStamp, stamp.recordingID == recording.id else { return }
+        if let previous, previous.transcriptURL != recording.transcriptURL {
+            lastLoadedSidecarStamp = sidecarStamp(for: recording)
+            return
+        }
+        if transcript { stamp.transcriptModified = Self.modificationDate(recording.transcriptURL) }
+        if summary { stamp.summaryModified = Self.modificationDate(recording.summaryURL) }
+        if segments { stamp.segmentsModified = Self.modificationDate(recording.transcriptSegmentsURL) }
+        lastLoadedSidecarStamp = stamp
     }
 
     func updateExportPreview() {
@@ -2584,6 +2889,8 @@ final class AppViewModel: ObservableObject {
                     try keyStore.setSession(apiKey: elevenLabsKeyDraft, for: .elevenLabs)
                 }
                 elevenLabsKeyDraft = ""
+                // A new key (another account) may not have the billing problem.
+                liftBillingPause(.elevenLabs)
             }
             if !openAIKeyDraft.isEmpty {
                 if settings.rememberCredentials {
@@ -2592,6 +2899,7 @@ final class AppViewModel: ObservableObject {
                     try keyStore.setSession(apiKey: openAIKeyDraft, for: .openAI)
                 }
                 openAIKeyDraft = ""
+                liftBillingPause(.openAI)
             }
             if !deepSeekKeyDraft.isEmpty {
                 if settings.rememberCredentials {
@@ -2837,6 +3145,7 @@ final class AppViewModel: ObservableObject {
     /// due (never polls).
     private func processTranscriptionQueueIfNeeded() {
         guard transcriptionQueueTask == nil else { return }
+        if !billingPausedSince.isEmpty { expireBillingPauses() }
         guard nextRunnableQueuedJob() != nil else {
             scheduleTranscriptionQueueWake()
             return
@@ -2881,6 +3190,7 @@ final class AppViewModel: ObservableObject {
     func networkPathChanged(satisfied: Bool) {
         let wasAvailable = networkAvailable
         networkAvailable = satisfied
+        if satisfied != wasAvailable { lastNetworkPathChangeAt = Date() }
         if satisfied, !wasAvailable {
             wakeTranscriptionsWaitingForRetry()
         } else if !satisfied {
@@ -2888,14 +3198,25 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    /// Brings every job waiting for an automatic retry forward to now (network
-    /// back, Mac woke up). Only queued jobs are touched: a failed job is never
-    /// re-queued here (jobs that failed before 1.4B stay failed).
+    /// Brings every job waiting for an automatic retry forward (network back,
+    /// Mac woke up), but never closer than a few seconds from now nor than
+    /// `pathChangeRetryAttemptSpacing` after the job's previous attempt, so a
+    /// flapping network cannot burn the retries in a burst. Only queued jobs
+    /// are touched: a failed job is never re-queued here (jobs that failed
+    /// before 1.4B stay failed).
     func wakeTranscriptionsWaitingForRetry() {
         let now = Date()
         for var job in transcriptionJobs where TranscriptionRetryPolicy.isWaitingForRetry(job) {
             guard let next = job.nextAttemptAt, next > now else { continue }
-            job.nextAttemptAt = now
+            let moved = TranscriptionRetryPolicy.retryDateAfterPathChange(
+                current: next,
+                lastAttemptAt: job.startedAt,
+                now: now,
+                minimumDelay: pathChangeRetryMinimumDelay,
+                attemptSpacing: pathChangeRetryAttemptSpacing
+            )
+            guard moved < next else { continue }
+            job.nextAttemptAt = moved
             saveTranscriptionJob(job)
         }
         processTranscriptionQueueIfNeeded()
@@ -2916,6 +3237,17 @@ final class AppViewModel: ObservableObject {
             guard var job = nextRunnableQueuedJob() else { break }
 
             if await recoverPublishedJobIfPossible(&job) {
+                saveTranscriptionJob(job)
+                continue
+            }
+            // Re-queued at launch because its transcript had been received,
+            // but it could not be published from disk: sending it again
+            // would bill it twice, so the user decides.
+            if job.uploadStartedAt != nil || job.uploadCompletedAt != nil {
+                job.markFailed(
+                    TranscriptionJob.interruptedAfterUploadMessage,
+                    failureKind: TranscriptionFailureKind.interruptedAfterUpload.rawValue
+                )
                 saveTranscriptionJob(job)
                 continue
             }
@@ -2959,14 +3291,25 @@ final class AppViewModel: ObservableObject {
             running.usedUncompressedAudioFallback = prepared.usedUncompressedFallback
             running.audioPreparationWarning = prepared.warning
             running.preparedBytes = prepared.preparedBytes
+            // Checkpoint before anything is sent: a relaunch must not re-send
+            // a job the provider may already have processed (and billed).
+            running.uploadStartedAt = Date()
             saveTranscriptionJob(running)
 
+            let jobID = job.id
             let decoded = try await aiService.transcribe(
                 audioURL: prepared.url,
                 provider: job.provider,
                 // Captured at queue time (nil: auto-detect, also for jobs saved before 1.2).
-                languageCode: job.languageCode
+                languageCode: job.languageCode,
+                uploadProgress: { [weak self] event in
+                    guard event == .completed else { return }
+                    Task { @MainActor in self?.noteUploadCompleted(jobID: jobID) }
+                }
             )
+            if running.uploadCompletedAt == nil, let saved = self.job(for: job.recordingID), saved.id == job.id {
+                running.uploadCompletedAt = saved.uploadCompletedAt
+            }
             transcriptReceived = true
             try Task.checkCancellation()
 
@@ -3030,16 +3373,35 @@ final class AppViewModel: ObservableObject {
             let kind: TranscriptionFailureKind = transcriptReceived ? .other : TranscriptionFailureClassifier.kind(for: error)
             let now = Date()
             var updated = running
-            switch TranscriptionRetryPolicy.decision(for: kind, automaticRetryCount: running.automaticRetryCount, now: now) {
-            case let .retry(at, _):
+            let counts = TranscriptionRetryPolicy.countsTowardRetryBudget(
+                kind: kind,
+                urlErrorCode: Self.urlErrorCode(of: error),
+                failedAt: now,
+                lastPathChangeAt: lastNetworkPathChangeAt
+            )
+            let decision = TranscriptionRetryPolicy.decision(
+                for: kind,
+                automaticRetryCount: running.automaticRetryCount,
+                uncountedRetryCount: running.uncountedRetryCount,
+                countsTowardBudget: counts,
+                now: now
+            )
+            switch decision {
+            case let .retry(at, retryNumber):
                 // Nothing reached the provider: keep it queued and try again later.
-                updated.markWaitingForAutomaticRetry(message, failureKind: kind.rawValue, retryAt: at, at: now)
+                updated.markWaitingForAutomaticRetry(
+                    message,
+                    failureKind: kind.rawValue,
+                    retryAt: at,
+                    countsTowardBudget: retryNumber > running.automaticRetryCount,
+                    at: now
+                )
                 statusMessage = waitingForRetryText(retryAt: at)
             case .fail where kind == .billing:
                 // Every request to this provider fails the same way until billing
                 // is fixed: fail this job, pause the provider's other queued jobs.
                 updated.markFailed(message, failureKind: kind.rawValue, at: now)
-                billingPausedProviders.insert(job.provider)
+                pauseForBilling(job.provider)
                 billingNotice = L(TranscriptionErrorMessage.billingMessage)
                 statusMessage = billingNotice ?? message
             case let .fail(automaticRetries):
@@ -3057,6 +3419,28 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// The upload of running job `jobID` was fully sent: checkpointed once
+    /// (the tracker reports completion once per attempt).
+    private func noteUploadCompleted(jobID: UUID) {
+        guard var job = transcriptionJobs.first(where: { $0.id == jobID }),
+              job.status == .running, job.uploadStartedAt != nil, job.uploadCompletedAt == nil else { return }
+        job.uploadCompletedAt = Date()
+        saveTranscriptionJob(job)
+    }
+
+    /// A transcription upload (or the provider's processing of one) is in
+    /// flight: quitting now may lose it and need it sent (and billed) again.
+    var transcriptionUploadInFlight: Bool {
+        guard transcriptionQueueTask != nil || publishingRecordingID != nil else { return false }
+        if publishingRecordingID != nil { return true }
+        return transcriptionJobs.contains { $0.status == .running && $0.uploadStartedAt != nil }
+    }
+
+    nonisolated private static func urlErrorCode(of error: Error) -> URLError.Code? {
+        if let upload = error as? TranscriptionUploadError { return upload.code }
+        return (error as? URLError)?.code
+    }
+
     /// Whether `job` is held back by a billing pause of its provider.
     func isPausedForBilling(_ job: TranscriptionJob) -> Bool {
         job.status == .queued && billingPausedProviders.contains(job.provider)
@@ -3064,9 +3448,55 @@ final class AppViewModel: ObservableObject {
 
     /// "Resume queue" after fixing billing: paused jobs run again.
     func resumeTranscriptionQueue() {
+        for provider in billingPausedProviders { liftBillingPause(provider) }
         billingPausedProviders = []
+        billingPausedSince = [:]
         billingNotice = nil
         processTranscriptionQueueIfNeeded()
+    }
+
+    private func pauseForBilling(_ provider: AIProvider, since date: Date = Date()) {
+        billingPausedProviders.insert(provider)
+        billingPausedSince[provider] = date
+        guard !settingsPersistenceSuspended else { return }
+        billingPauseStore.save(provider, since: date)
+    }
+
+    /// Ends the pause of `provider` (Resume queue, a new key, 24 h passed).
+    private func liftBillingPause(_ provider: AIProvider) {
+        billingPausedProviders.remove(provider)
+        billingPausedSince[provider] = nil
+        if !settingsPersistenceSuspended { billingPauseStore.clear(provider) }
+        if billingPausedProviders.isEmpty { billingNotice = nil }
+    }
+
+    /// Pauses saved by a previous run that are less than 24 h old.
+    func restoreBillingPauses(now: Date = Date()) {
+        let stored = billingPauseStore.load()
+        let active = BillingPauseStore.active(stored, now: now)
+        for provider in stored.keys where active[provider] == nil {
+            billingPauseStore.clear(provider)
+        }
+        for (provider, since) in active {
+            billingPausedProviders.insert(provider)
+            billingPausedSince[provider] = since
+        }
+        if !active.isEmpty, billingNotice == nil {
+            billingNotice = L(TranscriptionErrorMessage.billingMessage)
+        }
+    }
+
+    /// Lifts pauses older than `BillingPauseStore.maximumAge`.
+    private func expireBillingPauses(now: Date = Date()) {
+        let active = BillingPauseStore.active(billingPausedSince, now: now)
+        for provider in billingPausedProviders where active[provider] == nil && billingPausedSince[provider] != nil {
+            liftBillingPause(provider)
+        }
+    }
+
+    private static var isAutomatedRun: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return ["MSR_UI_SCENARIO", "MSR_UI_SNAPSHOT_PATH", "MSR_RECORDINGS_FOLDER"].contains { !(environment[$0] ?? "").isEmpty }
     }
 
     func clearBillingNotice() {
@@ -3082,22 +3512,30 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Retry all failed transcriptions
 
-    /// Recordings whose latest transcription failed and whose audio still exists.
-    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], missingAudio: Int) {
-        let failedIDs = Set(jobsByRecordingID.values.filter { $0.status == .failed }.map(\.recordingID))
+    /// Recordings whose latest transcription failed and whose audio still
+    /// exists, split by whether the provider may already have processed them.
+    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], possiblyProcessed: [RecordingItem], missingAudio: Int) {
+        let failedJobs = jobsByRecordingID.values.filter { $0.status == .failed }
+        let failedIDs = Set(failedJobs.map(\.recordingID))
+        let processedIDs = Set(failedJobs.filter { job in
+            job.lastFailureKind.flatMap(TranscriptionFailureKind.init(rawValue:))?.mayHaveBeenProcessed == true
+        }.map(\.recordingID))
         var ready: [RecordingItem] = []
+        var processed: [RecordingItem] = []
         var missing = 0
         for recording in recordings where failedIDs.contains(recording.id) {
-            if FileManager.default.fileExists(atPath: recording.audioURL.path) {
-                ready.append(recording)
-            } else {
+            if !FileManager.default.fileExists(atPath: recording.audioURL.path) {
                 missing += 1
+            } else if processedIDs.contains(recording.id) {
+                processed.append(recording)
+            } else {
+                ready.append(recording)
             }
         }
         // Failed jobs of recordings no longer in the library count as missing audio.
         let listed = Set(recordings.map(\.id))
         missing += failedIDs.subtracting(listed).count
-        return (ready.sorted { $0.startedAt < $1.startedAt }, missing)
+        return (ready.sorted { $0.startedAt < $1.startedAt }, processed.sorted { $0.startedAt < $1.startedAt }, missing)
     }
 
     var hasFailedTranscriptions: Bool {
@@ -3105,10 +3543,11 @@ final class AppViewModel: ObservableObject {
     }
 
     /// Asks for confirmation (count, audio duration, provider) before
-    /// re-queuing every failed transcription.
+    /// re-queuing every failed transcription. Those the provider may already
+    /// have processed are listed apart and left out unless the user opts in.
     func requestRetryAllFailedTranscriptions() {
         let candidates = failedTranscriptionCandidates()
-        guard !candidates.recordings.isEmpty else {
+        guard !candidates.recordings.isEmpty || !candidates.possiblyProcessed.isEmpty else {
             statusMessage = candidates.missingAudio > 0
                 ? L("No failed transcription can be retried: the audio files are missing.")
                 : L("No failed transcriptions.")
@@ -3118,27 +3557,31 @@ final class AppViewModel: ObservableObject {
             recordingIDs: candidates.recordings.map(\.id),
             totalSeconds: candidates.recordings.reduce(0) { $0 + $1.durationSeconds },
             skippedWithoutAudio: candidates.missingAudio,
-            providerName: settings.provider.displayName
+            providerName: settings.provider.displayName,
+            possiblyProcessedIDs: candidates.possiblyProcessed.map(\.id),
+            possiblyProcessedSeconds: candidates.possiblyProcessed.reduce(0) { $0 + $1.durationSeconds }
         )
     }
 
     /// "Retry 21 transcriptions?"
     func retryAllFailedTitle(_ summary: RetryAllFailedSummary) -> String {
-        summary.recordingIDs.count == 1
+        let count = summary.selectedIDs.count
+        return count == 1
             ? L("Retry 1 transcription?")
-            : L("Retry %d transcriptions?", summary.recordingIDs.count)
+            : L("Retry %d transcriptions?", count)
     }
 
     /// "About 38 hours of audio will be sent to ElevenLabs."
     func retryAllFailedMessage(_ summary: RetryAllFailedSummary) -> String {
-        let hours: Double = summary.totalSeconds / 3_600
+        let seconds = summary.selectedSeconds
+        let hours: Double = seconds / 3_600
         let amount: String
         if hours >= 1.5 {
             amount = L("%d hours", Int(hours.rounded()))
         } else if hours >= 0.95 {
             amount = L("1 hour")
         } else {
-            amount = L("%d minutes", max(1, Int((summary.totalSeconds / 60).rounded())))
+            amount = L("%d minutes", max(1, Int((seconds / 60).rounded())))
         }
         var text = L("About %@ of audio will be sent to %@.", amount, summary.providerName)
         if summary.skippedWithoutAudio > 0 {
@@ -3147,19 +3590,27 @@ final class AppViewModel: ObservableObject {
         return text
     }
 
+    /// The opt-in checkbox of the confirmation (only shown when there are such recordings).
+    func retryAllPossiblyProcessedLabel(_ summary: RetryAllFailedSummary) -> String {
+        L("Also retry %d recordings that may already have been processed (may be billed again)", summary.possiblyProcessedIDs.count)
+    }
+
+    func setRetryAllIncludesPossiblyProcessed(_ include: Bool) {
+        retryAllFailedConfirmation?.includePossiblyProcessed = include
+    }
+
     /// Re-queues the confirmed recordings through the normal queue, one job
-    /// each (the queue runs them one after another).
+    /// each (the queue runs them one after another), each like its failed job
+    /// (trim range, replacing the transcript).
     func confirmRetryAllFailedTranscriptions() {
         guard let summary = retryAllFailedConfirmation else { return }
         retryAllFailedConfirmation = nil
         var queued = 0
-        for id in summary.recordingIDs {
+        for id in summary.selectedIDs {
             guard let recording = recordings.first(where: { $0.id == id }),
-                  job(for: id)?.status == .failed,
+                  let failed = job(for: id), failed.status == .failed,
                   FileManager.default.fileExists(atPath: recording.audioURL.path) else { continue }
-            let hasExistingTranscript = !readTextIfExists(at: recording.transcriptURL)
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if enqueueTranscription(recording: recording, replacingExistingTranscript: hasExistingTranscript) {
+            if requeue(recording: recording, from: failed) {
                 queued += 1
             }
         }
@@ -3176,22 +3627,44 @@ final class AppViewModel: ObservableObject {
     /// selected, the transcript pane, after `TranscriptPublisher` finished.
     private func applyPublishedTranscript(_ result: TranscriptPublishResult, transcript: String, replacedExisting: Bool) async {
         let finalRecording = result.recording
+        // Before any await: the editors of the published recording take the
+        // new text now (unless the user is typing in them), so nothing that
+        // flushes during the refresh below (select, finalize, import, rename)
+        // can write the old editor text over the published transcript.
+        showPublishedTranscriptIfSelected(result, transcript: transcript, replacedExisting: replacedExisting)
         await refreshLibrary()
         refreshSearchDocument(for: finalRecording)
         if let title = result.generatedTitle {
             lastAutoTitleNotice = "Titled \u{201C}\(title)\u{201D}"
         }
-        if RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: finalRecording.id, selectedID: selectedRecording?.id) {
-            selectedRecording = recordings.first(where: { $0.id == finalRecording.id }) ?? finalRecording
-            transcriptText = transcript
-            transcriptSegments = result.segments
-            selectedTranscriptionJob = job(for: finalRecording.id) ?? result.job
-            if replacedExisting {
-                summaryText = ""
-                summaryProviderByRecording[finalRecording.id] = nil
-            }
-            updateExportPreview()
-        }
+        showPublishedTranscriptIfSelected(result, transcript: transcript, replacedExisting: replacedExisting)
+    }
+
+    /// Puts a published transcript into the editors when its recording is
+    /// selected. A dirty editor keeps the user's text (its flush finds the
+    /// new file and saves the edits as a conflict copy).
+    private func showPublishedTranscriptIfSelected(_ result: TranscriptPublishResult, transcript: String, replacedExisting: Bool) {
+        let finalRecording = result.recording
+        guard RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: finalRecording.id, selectedID: selectedRecording?.id) else { return }
+        // The listed item only once the refresh has it at the published paths.
+        let current = recordings.first(where: { $0.id == finalRecording.id && $0.transcriptURL == finalRecording.transcriptURL })
+            ?? finalRecording
+        selectedRecording = current
+        let sameEditor = editorRecordingID == current.id
+        let keepTranscript = sameEditor && (transcriptDirty || transcriptConflictURL != nil)
+        let clearSummary = replacedExisting && !(sameEditor && (summaryDirty || summaryConflictURL != nil))
+        if !keepTranscript { transcriptAutosaveTask?.cancel(); transcriptAutosaveTask = nil }
+        setEditorText(
+            transcript: keepTranscript ? nil : transcript,
+            summary: clearSummary ? "" : nil,
+            for: current
+        )
+        if !keepTranscript { transcriptSegments = result.segments }
+        if replacedExisting { summaryProviderByRecording[finalRecording.id] = nil }
+        selectedTranscriptionJob = job(for: finalRecording.id) ?? result.job
+        // Our own write: the refresh must not reload over the editors.
+        noteOwnSidecarWrite(for: current, transcript: true, summary: replacedExisting, segments: true)
+        updateExportPreview()
     }
 
     /// Generates the summary of a just-published transcript on its own task
@@ -3249,16 +3722,16 @@ final class AppViewModel: ObservableObject {
             if let provider { summaryProviderByRecording[recordingID] = provider }
             noteSidecarsChanged(for: outcome.recording, written: [outcome.recording.summaryURL])
             if RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: recordingID, selectedID: selectedRecording?.id) {
-                let editor = summaryText
-                if editor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editor == outcome.previousSummary {
-                    summaryText = markdown
+                let userTyped = editorRecordingID == recordingID && (summaryDirty || summaryConflictURL != nil)
+                if !userTyped {
+                    setEditorText(transcript: nil, summary: markdown, for: selectedRecording ?? outcome.recording)
                     // Our own write: the next library refresh must not reload over it.
-                    if lastLoadedSidecarStamp?.recordingID == recordingID, let selectedRecording {
-                        lastLoadedSidecarStamp = sidecarStamp(for: selectedRecording)
-                    }
+                    noteOwnSidecarWrite(for: outcome.recording, summary: true)
                     updateExportPreview()
                 } else {
-                    // The editor holds text the user typed: it wins over the generated summary.
+                    // The editor holds text the user typed: it wins over the
+                    // generated summary (a deliberate overwrite of our own write).
+                    editorSummaryBaseModified = Self.modificationDate(outcome.recording.summaryURL)
                     flushSummaryEdits()
                     summaryProviderByRecording[recordingID] = nil
                     lastAutoSummaryNotice = L(TranscriptPublisher.existingSummaryKept)
@@ -3547,9 +4020,8 @@ final class AppViewModel: ObservableObject {
 
     private func loadSelectedSidecars() {
         guard let selectedRecording else {
-            transcriptText = ""
+            setEditorText(transcript: "", summary: "", for: nil)
             transcriptSegments = []
-            summaryText = ""
             selectedTranscriptionJob = nil
             playback.reviewWaveform = []
             exportPreview = ""
@@ -3565,9 +4037,17 @@ final class AppViewModel: ObservableObject {
                 (try? String(contentsOf: selectedRecording.summaryURL, encoding: .utf8)) ?? ""
             )
         }
-        transcriptText = transcript
+        // A reload of the same recording (the file changed under it) keeps
+        // what the user typed: its flush then finds the change and keeps both.
+        let sameRecording = editorRecordingID == selectedRecording.id
+        let keepTranscript = sameRecording && (transcriptDirty || transcriptConflictURL != nil)
+        let keepSummary = sameRecording && (summaryDirty || summaryConflictURL != nil)
+        setEditorText(
+            transcript: keepTranscript ? nil : transcript,
+            summary: keepSummary ? nil : summary,
+            for: selectedRecording
+        )
         transcriptSegments = savedSegments.isEmpty ? TranscriptParser.segments(from: transcriptText) : savedSegments
-        summaryText = summary
         playback.trimStartSeconds = 0
         playback.trimEndSeconds = selectedRecording.durationSeconds
         transcriptSaveMessage = ""
@@ -3618,9 +4098,9 @@ final class AppViewModel: ObservableObject {
     private struct SidecarStamp: Equatable {
         let recordingID: UUID
         let audioURL: URL
-        let transcriptModified: Date?
-        let summaryModified: Date?
-        let segmentsModified: Date?
+        var transcriptModified: Date?
+        var summaryModified: Date?
+        var segmentsModified: Date?
     }
 
     private func sidecarStamp(for recording: RecordingItem) -> SidecarStamp {
@@ -3925,5 +4405,38 @@ private final class UserDefaultsSettingsStore {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: key)
         }
+    }
+}
+
+/// Billing pauses of the transcription queue, per provider with the time
+/// they began, in `UserDefaults` (so a relaunch keeps the paused jobs
+/// queued). A pause older than `maximumAge` is lifted.
+struct BillingPauseStore {
+    static let maximumAge: TimeInterval = 24 * 3_600
+    let defaults: UserDefaults
+
+    private static func key(_ provider: AIProvider) -> String { "msr.billingPause.\(provider.rawValue)" }
+
+    func load() -> [AIProvider: Date] {
+        var pauses: [AIProvider: Date] = [:]
+        for provider in AIProvider.allCases {
+            let seconds = defaults.double(forKey: Self.key(provider))
+            if seconds > 0 { pauses[provider] = Date(timeIntervalSince1970: seconds) }
+        }
+        return pauses
+    }
+
+    func save(_ provider: AIProvider, since date: Date) {
+        defaults.set(date.timeIntervalSince1970, forKey: Self.key(provider))
+    }
+
+    func clear(_ provider: AIProvider) {
+        defaults.removeObject(forKey: Self.key(provider))
+    }
+
+    /// The pauses still in force at `now` (begun less than `maximumAge` ago;
+    /// one dated in the future counts as just begun).
+    nonisolated static func active(_ pauses: [AIProvider: Date], now: Date) -> [AIProvider: Date] {
+        pauses.filter { _, since in now.timeIntervalSince(since) < maximumAge }
     }
 }

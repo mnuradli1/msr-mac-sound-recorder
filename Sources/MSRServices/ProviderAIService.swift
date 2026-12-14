@@ -51,6 +51,17 @@ public final class ProviderAIService: AIService, @unchecked Sendable {
     ///   `nil` lets the provider auto-detect. Sent as `language_code` to
     ///   ElevenLabs and as `language` to OpenAI.
     public func transcribe(audioURL: URL, provider: AIProvider, languageCode: String?) async throws -> TranscribeResponse {
+        try await transcribe(audioURL: audioURL, provider: provider, languageCode: languageCode, uploadProgress: nil)
+    }
+
+    /// `transcribe(audioURL:provider:languageCode:)`, reporting when the upload
+    /// starts and when its body was fully sent (the queue checkpoints both).
+    public func transcribe(
+        audioURL: URL,
+        provider: AIProvider,
+        languageCode: String?,
+        uploadProgress: TranscriptionUploadProgressHandler?
+    ) async throws -> TranscribeResponse {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             throw ProviderError.audioFileMissing(audioURL.path)
         }
@@ -59,12 +70,12 @@ public final class ProviderAIService: AIService, @unchecked Sendable {
             guard let apiKey = keyStore.apiKey(for: .elevenLabs) else {
                 throw ProviderError.missingAPIKey("ELEVENLABS_API_KEY")
             }
-            return try await elevenLabs.transcribe(audioURL: audioURL, apiKey: apiKey, languageCode: languageCode)
+            return try await elevenLabs.transcribe(audioURL: audioURL, apiKey: apiKey, languageCode: languageCode, uploadProgress: uploadProgress)
         case .openAI:
             guard let apiKey = keyStore.apiKey(for: .openAI) else {
                 throw ProviderError.missingAPIKey("OPENAI_API_KEY")
             }
-            return try await openAI.transcribe(audioURL: audioURL, apiKey: apiKey, languageCode: languageCode)
+            return try await openAI.transcribe(audioURL: audioURL, apiKey: apiKey, languageCode: languageCode, uploadProgress: uploadProgress)
         }
     }
 

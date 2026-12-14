@@ -23,7 +23,13 @@ public final class OpenAIClient {
     /// - Parameter languageCode: Optional ISO-639-1 hint sent as the multipart
     ///   `language` field. `nil`, blank or malformed values are omitted so the
     ///   model auto-detects the language.
-    public func transcribe(audioURL: URL, apiKey: String, languageCode: String? = nil) async throws -> TranscribeResponse {
+    /// - Parameter uploadProgress: told when the request starts sending and when its body was fully sent.
+    public func transcribe(
+        audioURL: URL,
+        apiKey: String,
+        languageCode: String? = nil,
+        uploadProgress: TranscriptionUploadProgressHandler? = nil
+    ) async throws -> TranscribeResponse {
         let media = MultipartFileBody.neutralMediaDescriptor(for: audioURL)
         var fields: [(name: String, value: String)] = [("model", "gpt-4o-transcribe")]
         if let languageCode = ElevenLabsTranscriptionClient.sanitizedLanguageCode(languageCode) {
@@ -46,11 +52,13 @@ public final class OpenAIClient {
 
         // Network failures say whether the whole upload was sent (see
         // `TranscriptionUploadError`); cancellation is thrown unchanged.
-        let tracker = UploadProgressTracker(bodyBytes: ElevenLabsTranscriptionClient.fileSize(multipart.url))
+        let tracker = UploadProgressTracker(bodyBytes: ElevenLabsTranscriptionClient.fileSize(multipart.url), onEvent: uploadProgress)
         let data: Data
         let response: URLResponse
+        tracker.begin()
         do {
             (data, response) = try await urlSession.upload(for: request, fromFile: multipart.url, delegate: tracker)
+            tracker.markResponseReceived()
         } catch {
             throw TranscriptionUploadError.wrap(error, tracker: tracker)
         }

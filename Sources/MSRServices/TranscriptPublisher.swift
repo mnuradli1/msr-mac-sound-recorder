@@ -108,6 +108,19 @@ public enum TranscriptPublisher {
     /// Remote summarizer (e.g. `ProviderAIService.summarize(transcript:)`).
     public typealias Summarizer = @MainActor (String) async throws -> SummarizeResponse
 
+    /// `segments` with every start and end time moved by `offset` seconds
+    /// (unchanged when `offset` is not positive). Applied only when a
+    /// transcript is published, never when one is recovered from disk.
+    nonisolated public static func offsetSegments(_ segments: [TranscriptSegment], by offset: TimeInterval) -> [TranscriptSegment] {
+        guard offset > 0 else { return segments }
+        return segments.map { segment in
+            var moved = segment
+            moved.startTime = segment.startTime.map { $0 + offset }
+            moved.endTime = segment.endTime.map { $0 + offset }
+            return moved
+        }
+    }
+
     public static func publish(
         job: TranscriptionJob,
         recording: RecordingItem,
@@ -119,9 +132,12 @@ public enum TranscriptPublisher {
         checkpoint: (TranscriptionJob) -> Void = { _ in }
     ) async throws -> TranscriptPublishResult {
         let stable = try await offMain { try library.migrateIfNeeded(recording) }
-        let segments = decoded.segments.isEmpty
+        let parsed = decoded.segments.isEmpty
             ? TranscriptParser.segments(from: decoded.text)
             : decoded.segments
+        // A range job uploads audio that starts at the range start, so the
+        // provider's times begin at 0: move them back onto the recording.
+        let segments = offsetSegments(parsed, by: job.trimStartSeconds ?? 0)
 
         var current = job
         current.markPublishing(

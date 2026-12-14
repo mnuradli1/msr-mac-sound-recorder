@@ -284,9 +284,16 @@ private final class MainWindowTaggerView: NSView {
 /// (the same non-cancellable save as Stop), then lets the app terminate.
 extension MSRApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let viewModel, viewModel.needsFinalizeBeforeQuit else { return .terminateNow }
+        guard let viewModel else { return .terminateNow }
         // A second Quit while saving: the pending reply already ends the app.
         guard !isFinalizingBeforeQuit else { return .terminateCancel }
+        // An upload the provider may be processing would need sending (and
+        // billing) again after a relaunch: ask first. Automated runs
+        // (scenarios, snapshots) never block on a dialog.
+        if viewModel.transcriptionUploadInFlight, !Self.isAutomatedRun, !Self.confirmQuitDuringTranscription(viewModel) {
+            return .terminateCancel
+        }
+        guard viewModel.needsFinalizeBeforeQuit else { return .terminateNow }
         isFinalizingBeforeQuit = true
         Task { @MainActor in
             await viewModel.finalizeBeforeQuit()
@@ -294,6 +301,22 @@ extension MSRApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    private static var isAutomatedRun: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return ["MSR_UI_SCENARIO", "MSR_UI_SNAPSHOT_PATH"].contains { !(environment[$0] ?? "").isEmpty }
+    }
+
+    /// "A transcription is in progress. Quit anyway?" — `true` to quit.
+    private static func confirmQuitDuringTranscription(_ viewModel: AppViewModel) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = viewModel.L("A transcription is in progress. Quit anyway?")
+        alert.informativeText = viewModel.L("It may need to be sent again.")
+        alert.addButton(withTitle: viewModel.L("Quit"))
+        alert.addButton(withTitle: viewModel.L("Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// `NSApp.terminate` from a run-loop callout, as a menu click does. Called

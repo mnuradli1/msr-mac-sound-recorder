@@ -162,6 +162,7 @@ struct LiveStateAndLoaderTests {
         // Someone else writes the transcript, then the app saves a summary edit.
         try Data("Speaker 1:\nWritten elsewhere".utf8).write(to: recording.transcriptURL)
         model.summaryText = "Mine"
+        model.userEditedSummary()
         model.flushSummaryEdits()
         #expect(model.libraryFolderSnapshot != LibraryFolderSnapshot.capture(folderURL: fixture.folder))
     }

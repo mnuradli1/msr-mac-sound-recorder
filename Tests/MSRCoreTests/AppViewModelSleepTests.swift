@@ -188,6 +188,32 @@ struct AppViewModelSleepTests {
         #expect(duration > 7.5)
     }
 
+    /// M1: dismissing the banner of a failed resume hands the session to
+    /// recovery; a later sleep must not save only the completed segment.
+    @Test func dismissingAFailedResumeThenSleepingLosesNothing() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        await model.startRecording()
+        await model.pauseRecording()
+        fixture.recorder.failStartAfterWriting = true
+        await model.toggleRecording()
+        #expect(model.workflowErrorMessage != nil)
+        model.acknowledgeSessionFailure()
+        await model.sessionHandoffTask?.value
+        #expect(model.workflowErrorMessage == nil)
+        #expect(!model.needsFinalizeBeforeQuit)
+        #expect(!fixture.recorder.isRecording)
+        await model.suspendForSystemSleep()
+        await model.resumeAfterSystemWake()
+        let recordings = try fixture.library.loadRecordings()
+        #expect(recordings.count == 1)
+        let recording = try #require(recordings.first)
+        #expect(recording.metadata.segmentCount == 2)
+        let duration = try await AVURLAsset(url: recording.audioURL).load(.duration).seconds
+        #expect(duration > 7.5)
+        #expect(try fixture.manifests.loadAll().isEmpty)
+    }
+
     @Test func failedKeySaveDuringRecordingLeavesTheRecordingRunning() async throws {
         let fixture = try await SleepFixture()
         let model = fixture.model
