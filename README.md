@@ -44,6 +44,15 @@ Settings → Transcription & AI → Summary has **Auto-summarize after transcrip
 
 The overflow menu (⋯), Recording → **Copy Meeting Notes** (⌘⇧C), and the next-step button once a summary exists copy shareable Markdown notes: title, date/duration/source, summary, action items, and the speaker-labelled transcript. Export → **Export Meeting Notes…** saves the same notes as a `.md` file.
 
+## Save Notes to a Folder (Obsidian)
+
+Settings → General → Notes: **Save meeting notes to a folder** (off by default) writes each meeting as `<folder>/<file name>.md`, the same Markdown as Copy Meeting Notes preceded by YAML front matter (`title`, `date`, `duration`, `source`, `speakers`, `tags: [meeting, msr]`, `msr_id`). Choose any folder; an Obsidian vault folder works. **Write notes** picks the moment: when the summary is ready (default) or as soon as the transcript is ready. **File name** uses `{date}` (`2026-12-14`), `{time}` (`09.38`) and `{title}`; the default is `{date} {time} – {title}`.
+
+- Later summary/transcript edits, speaker renames and title changes (auto-title or rename) update the same note, matched by `msr_id`; a new title renames the file. Writes are debounced (2 s) and never touch the recording session.
+- A note you changed in the folder is never overwritten: MSR writes `… (MSR update).md` next to it and says so once. A note you deleted is not recreated; ⋯ or Recording → **Save Notes to Folder** writes it again. Deleting a recording in MSR never deletes its note.
+- When the folder is missing or unmounted, one notice appears and Settings shows a warning with **Retry**; pending notes are written when the folder is back. **Save All Existing Notes…** back-fills every recording that qualifies (after a confirmation with the count).
+- The folder is a bookmark in the app's preferences; the recording → note map is `~/Library/Application Support/MSR Meeting Recorder/notes-sync.json`.
+
 ## Speaker Names
 
 In Notes → Read, click a speaker chip ("Speaker 1") to name that speaker. Return saves, Escape cancels, and an empty name restores the original label. The name replaces the label everywhere in the transcript text and segments (so Edit mode, search and exports agree); the original label is kept in the recording metadata. ⋯ → **Reset speaker names** restores every original label. Re-transcribing a recording starts again from the provider's labels.

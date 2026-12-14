@@ -578,7 +578,7 @@ final class UIWalkthrough {
         await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
         await step("15-find-and-highlight") { try await self.findAndHighlight() }
         await step("17-capture-settings") { try await self.captureSettings() }
-        // 1.5 step 18 (notes vault) goes here, before 16-storage.
+        await step("18-notes-folder") { try await NotesFolderWalkthroughStep.run(viewModel: self.viewModel) }
         // 16-storage stays last: it removes the audio of a fixture recording.
         await step("16-storage") { try await self.storageManagement() }
     }

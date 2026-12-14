@@ -251,6 +251,8 @@ final class AppViewModel: ObservableObject {
     /// Full-text index (folded metadata always, transcript/summary text
     /// compressed within a byte budget); every query runs on it, off main.
     private let searchIndexer = RecordingSearchIndexer()
+    /// Writes meeting notes to the notes folder (`AppViewModel+NotesVault.swift`).
+    let notesSync = NotesSyncController()
     private var searchIndexTask: Task<Void, Never>?
     private var watchedFolderPath: String?
     /// The library folder as of the last load, patched for the app's own
@@ -4190,6 +4192,7 @@ final class AppViewModel: ObservableObject {
     /// Re-indexes `recording` (metadata, and its transcript and summary read
     /// again) off the main actor, then re-runs an active query.
     private func refreshSearchDocument(for recording: RecordingItem) {
+        notesSyncRecordingChanged(recording)
         let indexer = searchIndexer
         Task { [weak self] in
             await indexer.refresh(recording)

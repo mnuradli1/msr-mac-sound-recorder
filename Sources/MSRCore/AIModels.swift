@@ -228,6 +228,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var excludedSystemAudioBundleIDs: [String]
     /// Encoding of finished recordings (1.5, #12). Defaults to `.standard` (unchanged behavior).
     public var recordingQuality: RecordingQuality
+    /// Writes each recording's meeting notes (Markdown + YAML front matter) to
+    /// the notes folder chosen in Settings (an Obsidian vault works). The
+    /// folder itself is a bookmark kept outside `AppSettings`. Defaults to `false`.
+    public var notesSyncEnabled: Bool
+    /// When a recording's note is written. Defaults to `.summaryReady`.
+    public var notesSyncWhen: NotesSyncTrigger
+    /// File name of each note (`{date}`, `{time}`, `{title}`), without `.md`.
+    public var notesFileNameTemplate: String
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -257,7 +265,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         automaticUpdateCheck: false,
         audioRetentionDays: nil,
         excludedSystemAudioBundleIDs: [],
-        recordingQuality: .standard
+        recordingQuality: .standard,
+        notesSyncEnabled: false,
+        notesSyncWhen: .summaryReady,
+        notesFileNameTemplate: NotesFileNameTemplate.defaultTemplate
     )
 
     public init(
@@ -288,7 +299,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         automaticUpdateCheck: Bool = false,
         audioRetentionDays: Int? = nil,
         excludedSystemAudioBundleIDs: [String] = [],
-        recordingQuality: RecordingQuality = .standard
+        recordingQuality: RecordingQuality = .standard,
+        notesSyncEnabled: Bool = false,
+        notesSyncWhen: NotesSyncTrigger = .summaryReady,
+        notesFileNameTemplate: String = NotesFileNameTemplate.defaultTemplate
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -318,6 +332,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.audioRetentionDays = audioRetentionDays
         self.excludedSystemAudioBundleIDs = excludedSystemAudioBundleIDs
         self.recordingQuality = recordingQuality
+        self.notesSyncEnabled = notesSyncEnabled
+        self.notesSyncWhen = notesSyncWhen
+        self.notesFileNameTemplate = notesFileNameTemplate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -331,6 +348,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case audioRetentionDays
         case excludedSystemAudioBundleIDs
         case recordingQuality
+        case notesSyncEnabled
+        case notesSyncWhen
+        case notesFileNameTemplate
     }
 
     public init(from decoder: Decoder) throws {
@@ -371,6 +391,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         excludedSystemAudioBundleIDs = (try? c.decodeIfPresent([String].self, forKey: .excludedSystemAudioBundleIDs)) ?? defaults.excludedSystemAudioBundleIDs
         // `try?`: a quality written by a newer build falls back to `.standard`.
         recordingQuality = (try? c.decodeIfPresent(RecordingQuality.self, forKey: .recordingQuality)) ?? defaults.recordingQuality
+        notesSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .notesSyncEnabled) ?? defaults.notesSyncEnabled
+        notesSyncWhen = (try? c.decodeIfPresent(NotesSyncTrigger.self, forKey: .notesSyncWhen)) ?? defaults.notesSyncWhen
+        notesFileNameTemplate = try c.decodeIfPresent(String.self, forKey: .notesFileNameTemplate) ?? defaults.notesFileNameTemplate
     }
 }
 

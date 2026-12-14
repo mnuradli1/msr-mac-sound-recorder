@@ -171,8 +171,11 @@ private struct GeneralSettingsTab: View {
                     ForEach(AppLanguage.allCases) { language in Text(LocalizedStringKey(language.displayName)).tag(language) }
                 }
             }
+
+            NotesFolderSettingsSection(viewModel: viewModel, notesSync: viewModel.notesSync)
         }
         .formStyle(.grouped)
+        .onAppear { viewModel.applyNotesSnapshotOverridesIfRequested() }
     }
 }
 

@@ -107,6 +107,9 @@ struct MSRMeetingRecorderApp: App {
                     .keyboardShortcut("s", modifiers: [.command])
                     .disabled(viewModel.selectedRecording == nil)
 
+                Button("Save Notes to Folder") { viewModel.saveSelectedNotesToFolder() }
+                    .disabled(!viewModel.canSaveNotesToFolder)
+
                 Button("Export…") {
                     viewModel.selectedDetailTab = .export
                     viewModel.exportSelected()

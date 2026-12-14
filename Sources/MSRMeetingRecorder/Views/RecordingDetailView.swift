@@ -276,6 +276,8 @@ struct NextStepActions: View {
                 viewModel.selectedDetailTab = .export
                 viewModel.exportSelected()
             }
+            Button("Save Notes to Folder", systemImage: "folder.badge.plus") { viewModel.saveSelectedNotesToFolder() }
+                .disabled(!viewModel.canSaveNotesToFolder)
         }
         Section {
             Button("Rename…", systemImage: "pencil", action: onRename)

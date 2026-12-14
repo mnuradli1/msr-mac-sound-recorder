@@ -62,6 +62,7 @@ SHOTS=(
   "light-settings-transcription|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription"
   "dark-settings-transcription|fixture|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription"
   "light-settings-transcription-keys|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription MSR_UI_SNAPSHOT_SETTINGS_SCROLL=bottom"
+  "light-settings-notes|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=general MSR_UI_SNAPSHOT_SETTINGS_SCROLL=bottom MSR_UI_SNAPSHOT_NOTES_FOLDER=${EMPTY_FIXTURE}"
   "light-settings-advanced|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=advanced"
   "light-settings-health|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=health"
   "light-quick-recorder|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=quick"
