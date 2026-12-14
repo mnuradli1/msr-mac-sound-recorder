@@ -503,3 +503,8 @@
 "%d days" = "%d days";
 "Removed the audio of %d recordings (%@ freed). Transcripts and notes are kept." = "Removed the audio of %d recordings (%@ freed). Transcripts and notes are kept.";
 "%d skipped." = "%d skipped.";
+
+/* 1.5 integration: storage x 1.4B retries */
+"No failed transcription can be retried: their audio was removed." = "No failed transcription can be retried: their audio was removed.";
+"1 whose audio was removed will be skipped." = "1 whose audio was removed will be skipped.";
+"%d whose audio was removed will be skipped." = "%d whose audio was removed will be skipped.";

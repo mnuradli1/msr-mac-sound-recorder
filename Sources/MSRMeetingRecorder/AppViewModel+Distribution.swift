@@ -175,7 +175,8 @@ extension AppViewModel {
                 hasTranscript: facts?.hasTranscript ?? false,
                 hasSummary: facts?.hasSummary ?? false,
                 isImported: recording.isImported,
-                isRecovered: recording.isRecovered
+                isRecovered: recording.isRecovered,
+                audioRemoved: !recording.hasAudio
             )
         }
         for job in transcriptionJobs {

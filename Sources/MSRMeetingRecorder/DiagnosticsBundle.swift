@@ -31,6 +31,8 @@ struct DiagnosticsInput: Sendable {
         var hasSummary: Bool
         var isImported: Bool
         var isRecovered: Bool
+        /// "Delete Audio, Keep Notes" removed the audio on purpose (not missing).
+        var audioRemoved = false
     }
 
     var generatedAt: Date
@@ -62,7 +64,7 @@ enum DiagnosticsBundle {
         "compressUploads", "autoTitle", "autoTranscribe", "autoSummarize", "summaryProvider",
         "transcriptionLanguage", "rememberCredentials", "showMenuBarControl", "showMenuBarTimer",
         "globalShortcutEnabled", "localAPIEnabled", "windowWidth", "windowHeight",
-        "hasCompletedOnboarding", "automaticUpdateCheck"
+        "hasCompletedOnboarding", "automaticUpdateCheck", "audioRetentionDays"
     ]
 
     /// Builds the archive and writes it atomically to `destination`.
@@ -179,6 +181,7 @@ enum DiagnosticsBundle {
                 "origin": job.origin.rawValue,
                 "attemptCount": job.attemptCount,
                 "automaticRetryCount": job.automaticRetryCount,
+                "uncountedRetryCount": job.uncountedRetryCount,
                 "queuedAt": iso(job.queuedAt),
                 "startedAt": iso(job.startedAt),
                 "updatedAt": iso(job.updatedAt),
@@ -191,7 +194,9 @@ enum DiagnosticsBundle {
             ]
             if let completedAt = job.completedAt { entry["completedAt"] = iso(completedAt) }
             if let nextAttemptAt = job.nextAttemptAt { entry["nextAttemptAt"] = iso(nextAttemptAt) }
-            if let kind = job.lastFailureKind { entry["failureKind"] = kind }
+            if let kind = job.lastFailureKind { entry["lastFailureKind"] = kind }
+            if let uploadStartedAt = job.uploadStartedAt { entry["uploadStartedAt"] = iso(uploadStartedAt) }
+            if let uploadCompletedAt = job.uploadCompletedAt { entry["uploadCompletedAt"] = iso(uploadCompletedAt) }
             if let message = job.errorMessage { entry["errorMessage"] = scrub(message) }
             if let warning = job.audioPreparationWarning { entry["audioPreparationWarning"] = scrub(warning) }
             if let bytes = job.preparedBytes { entry["preparedBytes"] = bytes }
@@ -203,8 +208,13 @@ enum DiagnosticsBundle {
     private nonisolated static func library(_ input: DiagnosticsInput) -> [String: Any] {
         var audioBytes: Int64 = 0
         var missingAudio = 0
+        var audioRemoved = 0
         var extensions: [String: Int] = [:]
         for recording in input.recordings {
+            if recording.audioRemoved {
+                audioRemoved += 1
+                continue
+            }
             let size = (try? recording.audioURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
             if let size { audioBytes += Int64(size) } else { missingAudio += 1 }
             extensions[recording.audioURL.pathExtension.lowercased(), default: 0] += 1
@@ -217,6 +227,7 @@ enum DiagnosticsBundle {
             "totalDurationSeconds": duration.rounded(),
             "totalAudioBytes": audioBytes,
             "missingAudioFiles": missingAudio,
+            "audioRemoved": audioRemoved,
             "audioFormats": extensions,
             "withTranscript": input.recordings.filter(\.hasTranscript).count,
             "withSummary": input.recordings.filter(\.hasSummary).count,

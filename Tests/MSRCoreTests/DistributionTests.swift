@@ -318,7 +318,14 @@ struct DiagnosticsBundleTests {
         #expect(jobs.first?["recording"] as? String == DiagnosticsBundle.recordingHash(fixture.recordingID))
         #expect((jobs.first?["recording"] as? String)?.count == 10)
         #expect(jobs.first?["status"] as? String == "failed")
-        #expect(jobs.first?["failureKind"] as? String == "network")
+        #expect(jobs.first?["lastFailureKind"] as? String == "network")
+        // The 1.4B retry and upload-checkpoint fields.
+        #expect(jobs.first?["automaticRetryCount"] as? Int == 2)
+        #expect(jobs.first?["uncountedRetryCount"] as? Int == 1)
+        #expect(jobs.first?["preparedBytes"] as? Int == 1_000)
+        #expect(jobs.first?["uploadStartedAt"] as? String != nil)
+        #expect(jobs.first?["uploadCompletedAt"] as? String != nil)
+        #expect(jobs.first?["recordingName"] == nil)
         let library = try #require(JSONSerialization.jsonObject(with: entries[3].data) as? [String: Any])
         #expect(library["recordingCount"] as? Int == 1)
         #expect(library["totalAudioBytes"] as? Int == 4)
@@ -446,20 +453,28 @@ struct DiagnosticsBundleTests {
             settings.microphoneDeviceID = "BuiltInMicrophoneDevice"
             let base = Date(timeIntervalSince1970: 1_800_000_000)
             let jobs: [TranscriptionJob] = (0..<60).map { index in
-                TranscriptionJob(
+                let newest: Bool = index == 59
+                let uploadStarted: Date? = newest ? base.addingTimeInterval(10) : nil
+                let uploadCompleted: Date? = newest ? base.addingTimeInterval(20) : nil
+                let failureKind: String? = newest ? "network" : nil
+                return TranscriptionJob(
                     recordingID: recordingID,
                     recordingName: DiagnosticsBundleTests.title,
                     audioFileName: "\(DiagnosticsBundleTests.title).m4a",
                     provider: .elevenLabs,
-                    status: index == 59 ? .failed : .completed,
+                    status: newest ? .failed : .completed,
                     attemptCount: 2,
                     startedAt: base,
                     updatedAt: base.addingTimeInterval(Double(index)),
                     transcriptFileName: "\(DiagnosticsBundleTests.title).transcript.txt",
                     errorMessage: "Upload of \(DiagnosticsBundleTests.title).m4a failed: Bearer abc123 \(DiagnosticsBundleTests.secrets[1])",
                     audioPreparationWarning: "Could not read \(DiagnosticsBundleTests.home)/Music/x.m4a",
-                    lastFailureKind: index == 59 ? "network" : nil,
-                    preparedBytes: 1_000
+                    automaticRetryCount: newest ? 2 : 0,
+                    lastFailureKind: failureKind,
+                    preparedBytes: 1_000,
+                    uploadStartedAt: uploadStarted,
+                    uploadCompletedAt: uploadCompleted,
+                    uncountedRetryCount: newest ? 1 : 0
                 )
             }
             input = DiagnosticsInput(

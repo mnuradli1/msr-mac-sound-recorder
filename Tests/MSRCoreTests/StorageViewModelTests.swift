@@ -194,6 +194,146 @@ struct StorageViewModelTests {
         #expect(FileManager.default.fileExists(atPath: old.audioURL.path))
         #expect(model.activityNotice?.severity == .warning)
     }
+
+    // MARK: 1.4B entry points (1.5 integration)
+
+    /// A failed job left for a recording whose audio was removed (removed by
+    /// a journal replay, or by an older version) is skipped by "Retry all
+    /// failed", and the sheet says so; Retry on its row queues nothing.
+    @Test func retryAllFailedSkipsRecordingsWhoseAudioWasRemoved() throws {
+        let fixture = try StorageModelFixture()
+        let kept = try fixture.addRecording(name: "Has audio", transcript: nil, audioBytes: 4_000)
+        let removed = try fixture.addRecording(name: "Audio removed", transcript: "Kept notes", audioBytes: 4_000)
+        let store = TranscriptionJobStore(folderURL: fixture.folder)
+        for item in [kept, removed] {
+            var job = TranscriptionJob.queue(
+                recordingID: item.id, recordingName: item.displayName, audioFileName: item.audioURL.lastPathComponent,
+                provider: .elevenLabs, replacingExistingTranscript: false
+            )
+            job.markFailed("Network down")
+            try store.save(job)
+        }
+        try RecordingLibrary(folderURL: fixture.folder).deleteAudioKeepingNotes(removed)
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        #expect(model.job(for: removed.id)?.status == .failed)
+
+        model.requestRetryAllFailedTranscriptions()
+        let summary = try #require(model.retryAllFailedConfirmation)
+        #expect(summary.recordingIDs == [kept.id])
+        #expect(summary.possiblyProcessedIDs.isEmpty)
+        #expect(summary.skippedWithoutAudio == 0)
+        #expect(summary.skippedAudioRemoved == 1)
+        #expect(model.retryAllFailedMessage(summary).contains("1 whose audio was removed will be skipped."))
+        model.cancelRetryAllFailedTranscriptions()
+
+        model.retryTranscription(recordingID: removed.id)
+        #expect(model.job(for: removed.id)?.status == .failed)
+        let row = try #require(model.recordings.first { $0.id == removed.id })
+        #expect(model.statusMessage == model.audioRemovedMessage(for: row))
+    }
+
+    /// Only recordings whose audio was removed: no sheet, a status message.
+    @Test func retryAllFailedWithOnlyAudioRemovedRecordingsSaysWhy() throws {
+        let fixture = try StorageModelFixture()
+        let removed = try fixture.addRecording(name: "Audio removed", transcript: "Kept notes", audioBytes: 4_000)
+        var job = TranscriptionJob.queue(
+            recordingID: removed.id, recordingName: removed.displayName, audioFileName: removed.audioURL.lastPathComponent,
+            provider: .elevenLabs, replacingExistingTranscript: false
+        )
+        job.markFailed("Network down")
+        try TranscriptionJobStore(folderURL: fixture.folder).save(job)
+        try RecordingLibrary(folderURL: fixture.folder).deleteAudioKeepingNotes(removed)
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        model.requestRetryAllFailedTranscriptions()
+        #expect(model.retryAllFailedConfirmation == nil)
+        #expect(model.statusMessage == "No failed transcription can be retried: their audio was removed.")
+    }
+
+    /// "Transcribe range" over a transcript asks first; when the audio is
+    /// removed before "Replace", nothing is queued.
+    @Test func rangeConfirmationQueuesNothingOnceTheAudioIsRemoved() throws {
+        let fixture = try StorageModelFixture()
+        let item = try fixture.addRecording(name: "Range", transcript: "Speaker 1:\nOld transcript")
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        model.select(try #require(model.recordings.first { $0.id == item.id }))
+        model.transcribeSelectedRange()
+        #expect(model.rangeTranscriptionConfirmation?.recordingID == item.id)
+
+        try model.removeAudio(of: try #require(model.recordings.first { $0.id == item.id }))
+        model.confirmRangeTranscription()
+        #expect(model.rangeTranscriptionConfirmation == nil)
+        #expect(model.job(for: item.id) == nil)
+        let row = try #require(model.recordings.first { $0.id == item.id })
+        #expect(model.statusMessage == model.audioRemovedMessage(for: row))
+        // Asking again does not open the confirmation.
+        model.transcribeSelectedRange()
+        #expect(model.rangeTranscriptionConfirmation == nil)
+    }
+
+    /// Launch: a job left running after its upload started would fail as
+    /// "interrupted after upload" with a Retry; for a recording whose audio
+    /// was removed it is dropped instead (memory and disk).
+    @Test func launchDropsInterruptedJobsOfAudioRemovedRecordings() async throws {
+        let fixture = try StorageModelFixture()
+        let removed = try fixture.addRecording(name: "Removed", transcript: "Kept notes", audioBytes: 4_000)
+        let other = try fixture.addRecording(name: "Other", transcript: nil, audioBytes: 4_000)
+        let received = try fixture.addRecording(name: "Received", transcript: "Kept notes", audioBytes: 4_000)
+        let store = TranscriptionJobStore(folderURL: fixture.folder)
+        for item in [removed, other, received] {
+            var job = TranscriptionJob.queue(
+                recordingID: item.id, recordingName: item.displayName, audioFileName: item.audioURL.lastPathComponent,
+                provider: .elevenLabs, replacingExistingTranscript: false
+            )
+            job.markRunning()
+            job.uploadStartedAt = Date()
+            if item.id == received.id { job.transcriptContentSHA256 = String(repeating: "a", count: 64) }
+            try store.save(job)
+        }
+        try RecordingLibrary(folderURL: fixture.folder).deleteAudioKeepingNotes(removed)
+        try RecordingLibrary(folderURL: fixture.folder).deleteAudioKeepingNotes(received)
+        let model = fixture.makeModel()
+        model.loadRecordings()
+        model.markInterruptedTranscriptionJobs()
+
+        #expect(model.job(for: removed.id) == nil)
+        #expect(!model.transcriptionJobs.contains { $0.recordingID == removed.id })
+        let interrupted = try #require(model.job(for: other.id))
+        #expect(interrupted.status == .failed)
+        #expect(interrupted.lastFailureKind == TranscriptionFailureKind.interruptedAfterUpload.rawValue)
+        // Its transcript was already received: kept, re-queued to publish from disk.
+        #expect(model.job(for: received.id)?.status == .queued)
+        for _ in 0..<100 where ((try? store.loadAll()) ?? []).contains(where: { $0.recordingID == removed.id }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!(try store.loadAll()).contains { $0.recordingID == removed.id })
+        #expect(model.job(for: removed.id) == nil)
+    }
+
+    /// Deleting a recording whose audio was removed also removes its editor
+    /// conflict copies and leaves no file of it behind.
+    @Test func deletingAnAudioRemovedRecordingRemovesConflictCopies() throws {
+        let fixture = try StorageModelFixture()
+        let item = try fixture.addRecording(name: "Conflicted", transcript: "Speaker 1:\nText")
+        let library = RecordingLibrary(folderURL: fixture.folder)
+        try library.storeWaveformCache([0.2, 0.4], for: item)
+        try library.writeSummary("Summary", for: item)
+        let updated = try library.deleteAudioKeepingNotes(item)
+        let transcriptCopy = try library.writeEditorConflictCopy("mine", kind: .transcript, for: updated, at: Date())
+        let summaryCopy = try library.writeEditorConflictCopy("mine", kind: .summary, for: updated, at: Date())
+        #expect(FileManager.default.fileExists(atPath: transcriptCopy.path))
+
+        try library.delete(updated)
+        #expect(!FileManager.default.fileExists(atPath: transcriptCopy.path))
+        #expect(!FileManager.default.fileExists(atPath: summaryCopy.path))
+        #expect(fixture.bytesOnDisk(of: item) == 0)
+        let left = (try FileManager.default.contentsOfDirectory(atPath: fixture.folder.path))
+            .filter { $0.hasPrefix(item.storageBaseName) }
+        #expect(left.isEmpty, "left behind: \(left)")
+        #expect(try library.loadRecordings().isEmpty)
+    }
 }
 
 @MainActor

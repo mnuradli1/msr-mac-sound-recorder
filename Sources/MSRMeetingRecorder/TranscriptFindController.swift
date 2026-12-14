@@ -229,7 +229,7 @@ final class TranscriptFindController: ObservableObject {
         guard canUndoReplace, let owner, let record = lastReplace else { return }
         lastReplace = nil
         owner.transcriptText = record.previousText
-        owner.scheduleTranscriptAutosave()
+        owner.userEditedTranscript()
         owner.statusMessage = owner.L("Replace undone")
     }
 
@@ -263,7 +263,7 @@ final class TranscriptFindController: ObservableObject {
             self.lastReplace = ReplaceRecord(recordingID: recordingID, previousText: snapshot, resultText: result.text, count: result.count)
             let editor = TranscriptEditorLocator.editor(holding: snapshot)
             owner.transcriptText = result.text
-            owner.scheduleTranscriptAutosave()
+            owner.userEditedTranscript()
             if let undoManager = editor?.undoManager {
                 undoManager.registerUndo(withTarget: self) { target in
                     MainActor.assumeIsolated { target.undoReplace() }

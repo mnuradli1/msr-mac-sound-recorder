@@ -503,3 +503,8 @@
 "%d days" = "%d hari";
 "Removed the audio of %d recordings (%@ freed). Transcripts and notes are kept." = "Audio dari %d rekaman dihapus (%@ dikosongkan). Transkrip dan catatan disimpan.";
 "%d skipped." = "%d dilewati.";
+
+/* 1.5 integration: storage x 1.4B retries */
+"No failed transcription can be retried: their audio was removed." = "Tidak ada transkripsi gagal yang dapat dicoba lagi: audionya sudah dihapus.";
+"1 whose audio was removed will be skipped." = "1 rekaman yang audionya sudah dihapus akan dilewati.";
+"%d whose audio was removed will be skipped." = "%d rekaman yang audionya sudah dihapus akan dilewati.";

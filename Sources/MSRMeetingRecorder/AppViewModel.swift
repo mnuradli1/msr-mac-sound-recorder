@@ -48,6 +48,9 @@ struct RetryAllFailedSummary: Equatable {
     var possiblyProcessedIDs: [UUID] = []
     var possiblyProcessedSeconds: TimeInterval = 0
     var includePossiblyProcessed = false
+    /// Failed recordings whose audio was removed ("Delete Audio, Keep
+    /// Notes"): they can never be transcribed again, so they are skipped.
+    var skippedAudioRemoved = 0
 
     /// The recordings that "Retry" would queue now.
     var selectedIDs: [UUID] { includePossiblyProcessed ? recordingIDs + possiblyProcessedIDs : recordingIDs }
@@ -2145,6 +2148,8 @@ final class AppViewModel: ObservableObject {
     /// whole transcript, and is never merged into it.
     func transcribeSelectedRange() {
         guard let selectedRecording else { return }
+        // Before the confirmation: there is no audio to transcribe.
+        guard selectedRecording.hasAudio else { statusMessage = audioRemovedMessage(for: selectedRecording); return }
         let fullRange = trimStartSeconds <= 0.01 && trimEndSeconds >= selectedRecording.durationSeconds - 0.1
         let range = fullRange ? nil : AudioTrimRange(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
         guard hasTranscript else {
@@ -2174,6 +2179,8 @@ final class AppViewModel: ObservableObject {
         rangeTranscriptionConfirmation = nil
         guard let recording = recordings.first(where: { $0.id == confirmation.recordingID })
             ?? (selectedRecording?.id == confirmation.recordingID ? selectedRecording : nil) else { return }
+        // The audio may have been removed while the confirmation was open.
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return }
         enqueueTranscription(recording: recording, replacingExistingTranscript: true, trimRange: confirmation.trimRange)
     }
 
@@ -2194,6 +2201,7 @@ final class AppViewModel: ObservableObject {
     /// and replacing the transcript when that job did or one exists now.
     @discardableResult
     private func requeue(recording: RecordingItem, from previous: TranscriptionJob?) -> Bool {
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return false }
         let hasExistingTranscript = !readTextIfExists(at: recording.transcriptURL)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
@@ -3252,6 +3260,12 @@ final class AppViewModel: ObservableObject {
                 saveTranscriptionJob(job)
                 continue
             }
+            // Its audio was removed ("Delete Audio, Keep Notes"): nothing to send.
+            if let recording = recordings.first(where: { $0.id == job.recordingID }), !recording.hasAudio {
+                job.markFailed(audioRemovedMessage(for: recording))
+                saveTranscriptionJob(job)
+                continue
+            }
             // Re-queued at launch because its transcript had been received,
             // but it could not be published from disk: sending it again
             // would bill it twice, so the user decides.
@@ -3526,7 +3540,7 @@ final class AppViewModel: ObservableObject {
 
     /// Recordings whose latest transcription failed and whose audio still
     /// exists, split by whether the provider may already have processed them.
-    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], possiblyProcessed: [RecordingItem], missingAudio: Int) {
+    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], possiblyProcessed: [RecordingItem], missingAudio: Int, audioRemoved: Int) {
         let failedJobs = jobsByRecordingID.values.filter { $0.status == .failed }
         let failedIDs = Set(failedJobs.map(\.recordingID))
         let processedIDs = Set(failedJobs.filter { job in
@@ -3535,8 +3549,11 @@ final class AppViewModel: ObservableObject {
         var ready: [RecordingItem] = []
         var processed: [RecordingItem] = []
         var missing = 0
+        var removed = 0
         for recording in recordings where failedIDs.contains(recording.id) {
-            if !FileManager.default.fileExists(atPath: recording.audioURL.path) {
+            if !recording.hasAudio {
+                removed += 1
+            } else if !FileManager.default.fileExists(atPath: recording.audioURL.path) {
                 missing += 1
             } else if processedIDs.contains(recording.id) {
                 processed.append(recording)
@@ -3547,7 +3564,7 @@ final class AppViewModel: ObservableObject {
         // Failed jobs of recordings no longer in the library count as missing audio.
         let listed = Set(recordings.map(\.id))
         missing += failedIDs.subtracting(listed).count
-        return (ready.sorted { $0.startedAt < $1.startedAt }, processed.sorted { $0.startedAt < $1.startedAt }, missing)
+        return (ready.sorted { $0.startedAt < $1.startedAt }, processed.sorted { $0.startedAt < $1.startedAt }, missing, removed)
     }
 
     var hasFailedTranscriptions: Bool {
@@ -3560,9 +3577,13 @@ final class AppViewModel: ObservableObject {
     func requestRetryAllFailedTranscriptions() {
         let candidates = failedTranscriptionCandidates()
         guard !candidates.recordings.isEmpty || !candidates.possiblyProcessed.isEmpty else {
-            statusMessage = candidates.missingAudio > 0
-                ? L("No failed transcription can be retried: the audio files are missing.")
-                : L("No failed transcriptions.")
+            if candidates.audioRemoved > 0, candidates.missingAudio == 0 {
+                statusMessage = L("No failed transcription can be retried: their audio was removed.")
+            } else {
+                statusMessage = candidates.missingAudio + candidates.audioRemoved > 0
+                    ? L("No failed transcription can be retried: the audio files are missing.")
+                    : L("No failed transcriptions.")
+            }
             return
         }
         retryAllFailedConfirmation = RetryAllFailedSummary(
@@ -3571,7 +3592,8 @@ final class AppViewModel: ObservableObject {
             skippedWithoutAudio: candidates.missingAudio,
             providerName: settings.provider.displayName,
             possiblyProcessedIDs: candidates.possiblyProcessed.map(\.id),
-            possiblyProcessedSeconds: candidates.possiblyProcessed.reduce(0) { $0 + $1.durationSeconds }
+            possiblyProcessedSeconds: candidates.possiblyProcessed.reduce(0) { $0 + $1.durationSeconds },
+            skippedAudioRemoved: candidates.audioRemoved
         )
     }
 
@@ -3599,6 +3621,13 @@ final class AppViewModel: ObservableObject {
         if summary.skippedWithoutAudio > 0 {
             text += " " + L("%d without audio will be skipped.", summary.skippedWithoutAudio)
         }
+        if summary.skippedAudioRemoved == 1 {
+            let skipped: String = L("1 whose audio was removed will be skipped.")
+            text += " " + skipped
+        } else if summary.skippedAudioRemoved > 1 {
+            let skipped: String = L("%d whose audio was removed will be skipped.", summary.skippedAudioRemoved)
+            text += " " + skipped
+        }
         return text
     }
 
@@ -3621,6 +3650,7 @@ final class AppViewModel: ObservableObject {
         for id in summary.selectedIDs {
             guard let recording = recordings.first(where: { $0.id == id }),
                   let failed = job(for: id), failed.status == .failed,
+                  recording.hasAudio,
                   FileManager.default.fileExists(atPath: recording.audioURL.path) else { continue }
             if requeue(recording: recording, from: failed) {
                 queued += 1
@@ -3810,9 +3840,29 @@ final class AppViewModel: ObservableObject {
 
     /// Launch: jobs left `.running` by a previous run are marked interrupted
     /// (in memory and on disk). `transcriptionJobs` was just loaded.
-    private func markInterruptedTranscriptionJobs() {
+    func markInterruptedTranscriptionJobs() {
         var jobs = transcriptionJobs
         var changed = false
+        // Unfinished jobs of recordings whose audio was removed (an audio
+        // removal finished at this launch, an older version's queue) can never
+        // run or be retried: dropped instead of failing as "interrupted after
+        // upload" with a Retry that cannot work. A job whose transcript was
+        // already received (`transcriptContentSHA256`) stays: the queue
+        // publishes it from disk without the audio or the provider.
+        let audioRemovedIDs = Set(recordings.filter { !$0.hasAudio }.map(\.id))
+        let stale: [UUID] = jobs
+            .filter { job in
+                audioRemovedIDs.contains(job.recordingID)
+                    && job.status != .completed
+                    && job.transcriptContentSHA256 == nil
+            }
+            .map(\.recordingID)
+        if !stale.isEmpty {
+            let staleIDs = Set(stale)
+            jobs.removeAll { staleIDs.contains($0.recordingID) }
+            changed = true
+            dropTranscriptionJobs(of: Array(staleIDs))
+        }
         for index in jobs.indices where jobs[index].status == .running {
             jobs[index].markInterruptedIfRunning()
             try? transcriptionJobStore().save(jobs[index])
