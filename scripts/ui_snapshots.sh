@@ -10,6 +10,7 @@
 #                       afterwards, so parallel runs never share or wipe one)
 #   MSR_UI_OUT_DIR      output folder (default: <repo>/artifacts)
 #   MSR_UI_SKIP_BUILD   set to skip `swift build`
+#   MSR_UI_SNAPSHOT_LANGUAGE  en|id|ms|es|de|system: UI language for every shot (default en)
 #
 # Each shot launches the app briefly; its window appears on screen, captures
 # itself via UISnapshotCapture and quits.
@@ -97,7 +98,18 @@ make_storage_fixture() {
 if [[ -z "${MSR_UI_SKIP_BUILD:-}" ]]; then
   (cd "$ROOT_DIR" && swift build --product MSRMeetingRecorder >/dev/null)
 fi
-BINARY="$(cd "$ROOT_DIR" && swift build --show-bin-path)/MSRMeetingRecorder"
+BIN_DIR="$(cd "$ROOT_DIR" && swift build --show-bin-path)"
+BINARY="$BIN_DIR/MSRMeetingRecorder"
+# SwiftUI `Text` looks its strings up in Bundle.main, which for a bare debug
+# executable is its folder; put the *.lproj tables there (as package_app.sh does
+# in Contents/Resources) so MSR_UI_SNAPSHOT_LANGUAGE shows translated UI.
+for localization in "$BIN_DIR"/MSRMacSoundRecorder_MSRMeetingRecorder.bundle/*.lproj; do
+  [[ -d "$localization" ]] || continue
+  rm -rf "$BIN_DIR/$(basename "$localization")"
+  cp -R "$localization" "$BIN_DIR/"
+done
+# English unless asked otherwise, so shots do not follow the Mac's language.
+export MSR_UI_SNAPSHOT_LANGUAGE="${MSR_UI_SNAPSHOT_LANGUAGE:-en}"
 
 wanted=("$@")
 for shot in "${SHOTS[@]}"; do

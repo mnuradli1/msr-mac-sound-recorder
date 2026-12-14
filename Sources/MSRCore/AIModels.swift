@@ -155,14 +155,41 @@ public enum AppTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
-    case system, english, indonesian
+    case system, english, indonesian, malay, spanish, german
     public var id: String { rawValue }
+    /// Each language's name in that language ("System" is localized by the picker).
     public var displayName: String {
         switch self {
         case .system: "System"
         case .english: "English"
         case .indonesian: "Bahasa Indonesia"
+        case .malay: "Bahasa Melayu"
+        case .spanish: "Español"
+        case .german: "Deutsch"
         }
+    }
+
+    /// The `.lproj` / locale code; `nil` for `.system` (follow macOS).
+    public var localeIdentifier: String? {
+        switch self {
+        case .system: nil
+        case .english: "en"
+        case .indonesian: "id"
+        case .malay: "ms"
+        case .spanish: "es"
+        case .german: "de"
+        }
+    }
+
+    /// Locale for SwiftUI's `\.locale` environment.
+    public var locale: Locale {
+        localeIdentifier.map { Locale(identifier: $0) } ?? .current
+    }
+
+    /// A value written by a newer build (or garbage) decodes as `.system`.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AppLanguage(rawValue: raw) ?? .system
     }
 }
 
@@ -366,7 +393,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         silenceThreshold = try c.decodeIfPresent(Double.self, forKey: .silenceThreshold) ?? defaults.silenceThreshold
         playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? defaults.theme
-        language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? defaults.language
+        // `try?`: an unknown or malformed language falls back instead of failing all settings.
+        language = (try? c.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? defaults.language
         compressUploads = try c.decodeIfPresent(Bool.self, forKey: .compressUploads) ?? defaults.compressUploads
         autoTitle = try c.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? defaults.autoTitle
         autoTranscribe = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribe) ?? defaults.autoTranscribe

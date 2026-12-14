@@ -28,6 +28,9 @@ import MSRCore
 /// - `MSR_UI_SNAPSHOT_ONBOARDING`: `1` opens the first-run onboarding sheet and
 ///   captures that sheet instead of the window; `MSR_UI_SNAPSHOT_ONBOARDING_STEP`
 ///   (`1`...`4`) picks its step. Without it, snapshot runs never show the sheet.
+/// - `MSR_UI_SNAPSHOT_LANGUAGE`: `en`, `id`, `ms`, `es`, `de` or `system` sets the
+///   UI language (in memory only). `scripts/ui_snapshots.sh` copies the `*.lproj`
+///   tables next to the debug executable so SwiftUI finds them in `Bundle.main`.
 /// - `MSR_UI_SNAPSHOT_KEEP_RUNNING`: when set, the app stays open after capturing.
 ///
 /// Pair it with `MSR_RECORDINGS_FOLDER` to point the app at a fixture library so
@@ -78,6 +81,14 @@ enum UISnapshotCapture {
         return environment["MSR_UI_SNAPSHOT_ONBOARDING_STEP"].flatMap { Int($0) }
     }
 
+    /// UI language for this snapshot run (`MSR_UI_SNAPSHOT_LANGUAGE=en|id|ms|es|de|system`);
+    /// `nil` keeps the saved setting.
+    nonisolated static var requestedLanguage: AppLanguage? {
+        guard isRequested, let code = environment["MSR_UI_SNAPSHOT_LANGUAGE"]?.lowercased() else { return nil }
+        if code == "system" { return .system }
+        return AppLanguage.allCases.first { $0.localeIdentifier == code }
+    }
+
     /// Runs before `bootstrap()` in snapshot runs only.
     ///
     /// A `swift run` build is unsigned, so reading the real app's Keychain items
@@ -91,6 +102,7 @@ enum UISnapshotCapture {
         viewModel.settingsPersistenceSuspended = true
         viewModel.settings.rememberCredentials = false
         viewModel.settings.localAPIEnabled = false
+        if let language = requestedLanguage { viewModel.settings.language = language }
         // The first-run sheet would cover every other snapshot; only an
         // onboarding snapshot shows it (as on a first launch).
         viewModel.settings.hasCompletedOnboarding = !requestsOnboarding

@@ -122,11 +122,7 @@ struct ContentView: View {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 
     /// Session and recovery notices first (one at a time), then library and

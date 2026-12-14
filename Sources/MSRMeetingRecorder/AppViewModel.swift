@@ -746,18 +746,31 @@ final class AppViewModel: ObservableObject {
 
     /// `key` from Localizable.strings in the app language chosen in Settings
     /// (the system language for "System"); `key` itself when no table has it
-    /// (for example under `swift run`, whose main bundle has no tables).
+    /// (tables are found next to the executable in dev runs too, see
+    /// `localizedResourcesBundle`).
     func L(_ key: String) -> String {
-        let code: String?
-        switch settings.language {
-        case .system: code = nil
-        case .english: code = "en"
-        case .indonesian: code = "id"
-        }
-        let bundle = code
-            .flatMap { Bundle.main.path(forResource: $0, ofType: "lproj") }
-            .flatMap(Bundle.init(path:)) ?? .main
-        return bundle.localizedString(forKey: key, value: key, table: nil)
+        Self.localizationBundle(for: settings.language)
+            .localizedString(forKey: key, value: key, table: nil)
+    }
+
+    /// The `.lproj` bundle for `language`, or the resources bundle itself
+    /// (system language) when `language` is `.system` or has no table.
+    nonisolated static func localizationBundle(for language: AppLanguage, main: Bundle = .main) -> Bundle {
+        let resources = localizedResourcesBundle(main: main)
+        guard let code = language.localeIdentifier,
+              let path = resources.path(forResource: code, ofType: "lproj"),
+              let bundle = Bundle(path: path) else { return resources }
+        return bundle
+    }
+
+    /// `main` when it has the tables (the packaged app copies `*.lproj` into
+    /// Contents/Resources). A `swift build` / `swift run` executable has none;
+    /// there the SwiftPM resource bundle next to it is used. Looked up by URL,
+    /// never through `Bundle.module`, which would trap in the packaged app.
+    nonisolated static func localizedResourcesBundle(main: Bundle = .main) -> Bundle {
+        if main.path(forResource: "en", ofType: "lproj") != nil { return main }
+        let url = main.bundleURL.appendingPathComponent("MSRMacSoundRecorder_MSRMeetingRecorder.bundle")
+        return Bundle(url: url) ?? main
     }
 
     /// `L(format)` with `arguments` substituted (`%@`).

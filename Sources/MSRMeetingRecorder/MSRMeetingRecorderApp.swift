@@ -189,11 +189,7 @@ struct MSRMeetingRecorderApp: App {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 }
 

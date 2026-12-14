@@ -14,7 +14,7 @@ temporary storage requirements, and the physical lid-close acceptance checklist.
 - SwiftPM unit/integration tests plus the `MSRTestRunner` E2E fake-provider harness
 - Immutable recording storage with lazy migration from pre-1.0 libraries
 - Review waveform, seeking, playback speeds, non-destructive trim, and selected-range transcription
-- English/Indonesian UI resources, themes, menu-bar control, and Control–Option–R global recording shortcut
+- UI in English, Bahasa Indonesia, Bahasa Melayu, Español and Deutsch (Settings → General → Language), themes, menu-bar control, and Control–Option–R global recording shortcut
 - TXT, Markdown, SRT, and DOCX export (DOCX is written by a small built-in ZIP writer; the app has no third-party runtime dependencies, and swift-testing is used by the test target only)
 - Optional auto-transcribe after every finished recording, auto-title from the transcript, and auto-summarize
 - Transcription language hint (Automatic, English, Bahasa Indonesia)
@@ -142,6 +142,8 @@ swift test
 bash scripts/check_localization.sh
 codegraph status . --json
 ```
+
+`scripts/check_localization.sh` checks every `Resources/*.lproj/Localizable.strings` against English: each language must have exactly the English keys, no duplicates, and the same format specifiers (`%@`, `%lld`, `%1$@` …) per key; it warns when the Malay table looks copied from the Indonesian one. `LocalizationTests` runs the same parity checks under `swift test`. To add a language, add its `.lproj`, a case in `AppLanguage` and its code in `CFBundleLocalizations` (Config/MSRMeetingRecorder-Info.plist).
 
 With `ELEVENLABS_API_KEY` exported, `MSR_LIVE_E2E=1 swift run MSRTestRunner` also transcribes a real speech clip (`Tests/Fixtures/meeting-en.m4a`, synthetic `say` speech; override with `MSR_LIVE_E2E_CLIP`) through ElevenLabs and checks that the recording is auto-titled (billable, one short request).
 

@@ -71,11 +71,7 @@ struct SettingsView: View {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 }
 
@@ -168,7 +164,10 @@ private struct GeneralSettingsTab: View {
                     ForEach(AppTheme.allCases) { theme in Text(LocalizedStringKey(theme.displayName)).tag(theme) }
                 }
                 Picker("Language", selection: $viewModel.settings.language) {
-                    ForEach(AppLanguage.allCases) { language in Text(LocalizedStringKey(language.displayName)).tag(language) }
+                    // Languages are listed by their own names; only "System" is translated.
+                    ForEach(AppLanguage.allCases) { language in
+                        if language == .system { Text("System").tag(language) } else { Text(verbatim: language.displayName).tag(language) }
+                    }
                 }
             }
 
