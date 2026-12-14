@@ -111,6 +111,7 @@ private struct GeneralSettingsTab: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                StorageSettingsRows(viewModel: viewModel, storage: viewModel.storage)
             }
 
             Section("Capture") {

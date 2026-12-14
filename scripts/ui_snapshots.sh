@@ -63,7 +63,27 @@ SHOTS=(
   "light-onboarding-step2|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_ONBOARDING=1 MSR_UI_SNAPSHOT_ONBOARDING_STEP=2"
   "light-onboarding-step3|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_ONBOARDING=1 MSR_UI_SNAPSHOT_ONBOARDING_STEP=3"
   "dark-onboarding-step4|fixture|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_ONBOARDING=1 MSR_UI_SNAPSHOT_ONBOARDING_STEP=4"
+  "light-storage-no-audio|storage|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_TAB=review"
+  "dark-storage-no-audio|storage|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_TAB=review"
+  "light-storage-retention-notice|storage|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_TAB=notes MSR_UI_SNAPSHOT_RETENTION_DAYS=2"
+  "light-storage-retention-review|storage|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_RETENTION_DAYS=2 MSR_UI_SNAPSHOT_RETENTION_REVIEW=1"
+  "dark-storage-retention-review|storage|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_RETENTION_DAYS=2 MSR_UI_SNAPSHOT_RETENTION_REVIEW=1"
 )
+
+# A copy of the fixture for the storage shots (issue #11): the newest
+# recording's audio removed ("Delete Audio, Keep Notes"), and transcripts on
+# two older recordings so a retention pass has candidates. Never touches $FIXTURE.
+STORAGE_FIXTURE="${FIXTURE%/}-storage"
+make_storage_fixture() {
+  rm -rf "$STORAGE_FIXTURE"
+  cp -R "$FIXTURE" "$STORAGE_FIXTURE"
+  local sync="$STORAGE_FIXTURE/recording-6f1c2a8e4b3d4e5f9a1b2c3d4e5f6a01"
+  rm -f "$sync.m4a" "$sync.waveform"
+  sed -i '' -e 's/^  "audioFileName" :/  "audioRemovedAt" : "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'",\
+  "audioFileName" :/' "$sync.json"
+  printf '%s' "Thanks for joining. We talked about note taking during meetings." \
+    > "$STORAGE_FIXTURE/recording-3d4e5f6a7b8c4d9e8f0a1b2c3d4e5f05.transcript.txt"
+}
 
 if [[ -z "${MSR_UI_SKIP_BUILD:-}" ]]; then
   (cd "$ROOT_DIR" && swift build --product MSRMeetingRecorder >/dev/null)
@@ -80,6 +100,7 @@ for shot in "${SHOTS[@]}"; do
   fi
   target="$FIXTURE"
   [[ "$folder" == "empty" ]] && target="$EMPTY_FIXTURE"
+  if [[ "$folder" == "storage" ]]; then make_storage_fixture; target="$STORAGE_FIXTURE"; fi
   output="$OUT_DIR/ui-$PREFIX-$name.png"
   rm -f "$output"
   log="$(mktemp -t msr-ui-snapshot)"

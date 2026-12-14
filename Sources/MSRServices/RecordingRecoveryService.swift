@@ -147,7 +147,8 @@ public final class RecordingRecoveryService: @unchecked Sendable {
             // Publication finished before the interruption; whatever the manifest still lists is a
             // duplicate of the published audio and must not be re-imported by the leftover pass.
             // Confirm the published audio is intact before discarding any retained source.
-            _ = try await audioInfo(for: published.audioURL)
+            // (An audio-removed recording has none left to check; its notes stay.)
+            if published.hasAudio { _ = try await audioInfo(for: published.audioURL) }
             for segment in manifest.allSegments {
                 _ = await DurableCaptureFiles.removeReadableRawFiles(
                     for: folderURL.appendingPathComponent(segment.fileName), source: manifest.source)

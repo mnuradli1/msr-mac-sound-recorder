@@ -144,6 +144,7 @@ struct TranscriptPanel: View {
                 TranscriptReaderView(
                     segments: readable.segments,
                     onJump: viewModel.jumpToTranscriptSegment,
+                    canJump: viewModel.selectedRecording?.hasAudio != false,
                     canRenameSpeakers: viewModel.canRenameSpeakers,
                     originalLabel: viewModel.originalSpeakerLabel(for:),
                     onRenameSpeaker: viewModel.renameSpeaker(label:to:),
@@ -221,6 +222,8 @@ struct TranscriptPanel: View {
 struct TranscriptReaderView: View {
     let segments: [TranscriptSegment]
     let onJump: (TranscriptSegment) -> Void
+    /// `false` for a recording whose audio was removed: times are plain text.
+    var canJump = true
     var canRenameSpeakers = false
     /// The provider's label for a renamed speaker (`nil` when not renamed).
     var originalLabel: (String) -> String? = { _ in nil }
@@ -263,7 +266,11 @@ struct TranscriptReaderView: View {
                                 if !segment.speaker.isEmpty {
                                     speakerChip(segment.speaker, index: index)
                                 }
-                                if let startTime = segment.startTime {
+                                if let startTime = segment.startTime, !canJump {
+                                    Text(verbatim: formatClock(startTime))
+                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(Theme.textTertiary)
+                                } else if let startTime = segment.startTime {
                                     Button {
                                         onJump(segment)
                                     } label: {

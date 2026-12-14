@@ -162,7 +162,7 @@ enum UISnapshotCapture {
                 scrollToBottomIfRequested(window)
                 try? await Task.sleep(for: .milliseconds(400))
             }
-        } else if requestsOnboarding {
+        } else if requestsOnboarding || environment["MSR_UI_SNAPSHOT_RETENTION_REVIEW"] == "1" {
             window = mainWindow()?.attachedSheet
             if window == nil {
                 FileHandle.standardError.write(Data("MSR snapshot: onboarding sheet is not open\n".utf8))
@@ -200,6 +200,15 @@ enum UISnapshotCapture {
                     viewModel.select(items[index])
                 }
             }
+        }
+
+        // Storage: `RETENTION_DAYS=<n>` runs a retention pass (notice);
+        // `RETENTION_REVIEW=1` also opens the review sheet and captures it.
+        if let days = environment["MSR_UI_SNAPSHOT_RETENTION_DAYS"].flatMap({ Int($0) }) {
+            viewModel.storage.persistenceSuspended = true
+            viewModel.settings.audioRetentionDays = days
+            viewModel.runAudioRetentionPass(force: true)
+            if environment["MSR_UI_SNAPSHOT_RETENTION_REVIEW"] == "1" { viewModel.openRetentionReview() }
         }
 
         if let tabName = environment["MSR_UI_SNAPSHOT_TAB"]?.lowercased(),

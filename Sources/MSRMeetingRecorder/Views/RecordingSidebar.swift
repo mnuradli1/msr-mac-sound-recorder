@@ -16,6 +16,8 @@ enum RecordingBadge: Hashable, Identifiable {
     case recovered
     case imported
     case autoTitled
+    /// The audio was removed ("Delete Audio, Keep Notes"); notes remain.
+    case noAudio
 
     var id: Self { self }
 
@@ -27,6 +29,7 @@ enum RecordingBadge: Hashable, Identifiable {
         case .recovered: "lifepreserver"
         case .imported: "square.and.arrow.down"
         case .autoTitled: "wand.and.stars"
+        case .noAudio: "speaker.slash"
         }
     }
 
@@ -38,6 +41,7 @@ enum RecordingBadge: Hashable, Identifiable {
         case .recovered: "Recovered recording"
         case .imported: "Imported recording"
         case .autoTitled: "Title generated from the transcript"
+        case .noAudio: "Audio removed; transcript and notes kept"
         }
     }
 
@@ -206,7 +210,8 @@ struct RecordingSidebar: View {
                                 recording: recording,
                                 sourceLabel: viewModel.sourceLabel(for: recording),
                                 badges: viewModel.rowBadges(for: recording),
-                                jobChip: viewModel.jobChip(for: recording)
+                                jobChip: viewModel.jobChip(for: recording),
+                                sizeText: viewModel.recordingSizeText(for: recording)
                             )
                             .tag(recording.id)
                             .accessibilityIdentifier("msr.sidebar.row.\(recording.id.uuidString)")
@@ -231,7 +236,7 @@ struct RecordingSidebar: View {
         } label: {
             Label("Play", systemImage: "play.fill")
         }
-        .disabled(!viewModel.canPlaySelectedRecording)
+        .disabled(!viewModel.canPlaySelectedRecording || !recording.hasAudio)
         Button {
             viewModel.startRename(recording)
         } label: {
@@ -244,6 +249,12 @@ struct RecordingSidebar: View {
             Label("Show in Finder", systemImage: "folder")
         }
         Divider()
+        Button {
+            viewModel.requestDeleteAudio(recording)
+        } label: {
+            Label("Delete Audio, Keep Notes…", systemImage: "speaker.slash")
+        }
+        .disabled(viewModel.audioRemovalBlockReason(for: recording) != nil)
         Button(role: .destructive) {
             onRequestDelete(recording)
         } label: {
@@ -278,6 +289,8 @@ struct RecordingRow: View {
     let sourceLabel: String
     let badges: [RecordingBadge]
     let jobChip: (title: String, tone: Tone, isAutomatic: Bool)?
+    /// Audio plus sidecars on disk (`RecordingStorageFacts`), when known.
+    var sizeText: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -293,7 +306,7 @@ struct RecordingRow: View {
                     .fixedSize()
             }
             HStack(spacing: 5) {
-                (Text(LocalizedStringKey(sourceLabel)) + Text(verbatim: " · \(formatClock(recording.durationSeconds))"))
+                (Text(LocalizedStringKey(sourceLabel)) + Text(verbatim: " · \(formatClock(recording.durationSeconds))" + (sizeText.map { " · \($0)" } ?? "")))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

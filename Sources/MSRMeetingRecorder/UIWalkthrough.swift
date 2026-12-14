@@ -460,7 +460,7 @@ final class UIWalkthrough {
         let detail: String
     }
 
-    private static let settingsTitle = "MSR Settings"
+    static let settingsTitle = "MSR Settings"
 
     let viewModel: AppViewModel
     let ax = AXDriver()
@@ -538,7 +538,7 @@ final class UIWalkthrough {
         NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.title != Self.settingsTitle }
     }
 
-    private func settingsWindow() -> NSWindow? {
+    func settingsWindow() -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.title == Self.settingsTitle }
     }
 
@@ -577,6 +577,8 @@ final class UIWalkthrough {
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
         await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
         await step("15-find-and-highlight") { try await self.findAndHighlight() }
+        // 1.5 steps 17 and 18 (capture, notes vault) go here, before 16-storage.
+        await step("16-storage") { try await self.storageManagement() }
     }
 
     private func sidebarSelection() async throws -> String {
@@ -757,7 +759,7 @@ final class UIWalkthrough {
         return window!
     }
 
-    private func closeSettings(_ window: NSWindow) async throws {
+    func closeSettings(_ window: NSWindow) async throws {
         window.performClose(nil)
         try check(await ax.waitUntil(timeout: 2) { !window.isVisible }, "settings window did not close")
     }

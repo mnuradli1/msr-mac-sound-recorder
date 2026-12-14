@@ -131,6 +131,8 @@ public enum TranscriptionLanguage: String, Codable, CaseIterable, Identifiable, 
 
 public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sendable {
     case newest, oldest, nameAscending, nameDescending, durationLongest, durationShortest
+    /// By size on disk (audio plus sidecars, `RecordingStorageFacts.totalBytes`).
+    case sizeLargest, sizeSmallest
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
@@ -140,6 +142,8 @@ public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sen
         case .nameDescending: "Name Z–A"
         case .durationLongest: "Longest"
         case .durationShortest: "Shortest"
+        case .sizeLargest: "Largest first"
+        case .sizeSmallest: "Smallest first"
         }
     }
 }
@@ -214,6 +218,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// default (local-first); "Check for Updates…" works either way.
     public var automaticUpdateCheck: Bool
 
+    /// Audio retention rule: recordings older than this many days are
+    /// proposed for "remove audio, keep notes" (reviewed and confirmed by the
+    /// user; nothing is ever removed automatically). `nil` (default) keeps
+    /// audio forever. See `AudioRetention`.
+    public var audioRetentionDays: Int?
+
     public static let `default` = AppSettings(
         provider: .elevenLabs,
         recordingsFolderPath: nil,
@@ -239,7 +249,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         windowWidth: 1_180,
         windowHeight: 760,
         hasCompletedOnboarding: false,
-        automaticUpdateCheck: false
+        automaticUpdateCheck: false,
+        audioRetentionDays: nil
     )
 
     public init(
@@ -267,7 +278,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
         hasCompletedOnboarding: Bool = false,
-        automaticUpdateCheck: Bool = false
+        automaticUpdateCheck: Bool = false,
+        audioRetentionDays: Int? = nil
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -294,6 +306,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.automaticUpdateCheck = automaticUpdateCheck
+        self.audioRetentionDays = audioRetentionDays
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -304,6 +317,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case showMenuBarTimer
         case hasCompletedOnboarding
         case automaticUpdateCheck
+        case audioRetentionDays
     }
 
     public init(from decoder: Decoder) throws {
@@ -314,7 +328,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         recordingsFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .recordingsFolderBookmark)
         preferredSource = try c.decodeIfPresent(AudioSource.self, forKey: .preferredSource) ?? defaults.preferredSource
         microphoneDeviceID = try c.decodeIfPresent(String.self, forKey: .microphoneDeviceID)
-        sortOrder = try c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder) ?? defaults.sortOrder
+        // `try?`: a sort order written by a newer build falls back instead of failing all settings.
+        sortOrder = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder)) ?? defaults.sortOrder
         silenceThreshold = try c.decodeIfPresent(Double.self, forKey: .silenceThreshold) ?? defaults.silenceThreshold
         playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? defaults.theme
@@ -338,6 +353,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
         automaticUpdateCheck = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateCheck) ?? defaults.automaticUpdateCheck
+        // Off unless a positive number of days was saved.
+        audioRetentionDays = ((try? c.decodeIfPresent(Int.self, forKey: .audioRetentionDays)) ?? nil).flatMap { $0 > 0 ? $0 : nil }
     }
 }
 
