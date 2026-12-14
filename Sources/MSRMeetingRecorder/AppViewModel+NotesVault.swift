@@ -100,7 +100,7 @@ extension AppViewModel {
     func retryNotesSync() {
         wireNotesSyncIfNeeded()
         notesSync.updateSettings(settings)
-        notesSync.retryFailed()
+        notesSync.retryNow()
     }
 
     // MARK: Events
@@ -123,10 +123,14 @@ extension AppViewModel {
 
     private func handleNotesSyncEvent(_ event: NotesSyncEvent) {
         switch event {
-        case .wrote(_, let fileName):
-            // The recording's own status line wins while a session runs.
-            guard !isRecordingSessionActive, notesSync.bulkProgress == nil else { return }
+        case .wrote(_, let fileName, let mode):
+            // Automatic writes stay quiet while a session runs (its status wins)
+            // and during "Save all" (progress wins); a manual save always reports.
+            guard mode == .manual || (!isRecordingSessionActive && notesSync.bulkProgress == nil) else { return }
             statusMessage = L("Notes saved to %@", fileName)
+        case .unchanged(_, let fileName):
+            statusMessage = fileName.map { L("Notes in %@ are already up to date.", $0) }
+                ?? L("No notes to save: the recording has no transcript or summary yet.")
         case .conflict(let id, let fileName, let copyName):
             activityNotice = ActivityNotice(
                 severity: .warning,

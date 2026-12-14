@@ -13,6 +13,7 @@ struct NotesFolderSettingsSection: View {
             Toggle("Save meeting notes to a folder", isOn: $viewModel.settings.notesSyncEnabled)
                 .disabled(notesSync.folderURL == nil && !viewModel.settings.notesSyncEnabled)
                 .accessibilityIdentifier("msr.settings.notesSync")
+                .onChange(of: viewModel.settings) { _, settings in notesSync.updateSettings(settings) }
             LabeledContent("Notes folder") {
                 HStack(spacing: 6) {
                     folderText
@@ -80,6 +81,13 @@ struct NotesFolderSettingsSection: View {
                 Button("Save All Existing Notes…") { confirmingSaveAll = true }
                     .disabled(notesSync.folderURL == nil || notesSync.bulkProgress != nil)
                     .accessibilityIdentifier("msr.settings.notesSaveAll")
+                    .confirmationDialog(saveAllTitle, isPresented: $confirmingSaveAll, titleVisibility: .visible) {
+                        Button("Save Notes") { viewModel.saveAllNotesToFolder() }
+                            .disabled(viewModel.notesSyncEligibleRecordings.isEmpty)
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Notes you changed in the folder are kept; MSR writes its version next to them.")
+                    }
             }
         } header: {
             Text("Notes")
@@ -87,18 +95,6 @@ struct NotesFolderSettingsSection: View {
             Text("Each meeting is saved as a Markdown note with YAML front matter (date, duration, speakers, tags). Works with an Obsidian vault folder. A note you edit in the folder is never overwritten: MSR saves its update next to it.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        }
-        .onChange(of: viewModel.settings) { _, settings in notesSync.updateSettings(settings) }
-        .confirmationDialog(
-            saveAllTitle,
-            isPresented: $confirmingSaveAll,
-            titleVisibility: .visible
-        ) {
-            Button("Save Notes") { viewModel.saveAllNotesToFolder() }
-                .disabled(viewModel.notesSyncEligibleRecordings.isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Notes you changed in the folder are kept; MSR writes its version next to them.")
         }
     }
 

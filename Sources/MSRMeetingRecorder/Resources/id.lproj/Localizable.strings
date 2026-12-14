@@ -424,3 +424,5 @@
 "Saved notes for %d of %d recordings to the folder." = "Catatan untuk %d dari %d rekaman disimpan ke folder.";
 "Save notes for 1 recording to the folder?" = "Simpan catatan untuk 1 rekaman ke folder?";
 "Save notes for %d recordings to the folder?" = "Simpan catatan untuk %d rekaman ke folder?";
+"Notes in %@ are already up to date." = "Catatan di %@ sudah yang terbaru.";
+"No notes to save: the recording has no transcript or summary yet." = "Tidak ada catatan untuk disimpan: rekaman ini belum memiliki transkrip atau ringkasan.";

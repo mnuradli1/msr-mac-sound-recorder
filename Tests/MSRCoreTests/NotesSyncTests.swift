@@ -421,6 +421,86 @@ struct NotesSyncControllerTests {
         #expect(again.record(for: recording.id) == nil)
     }
 
+    @Test func caseOnlyTitleChangeRenamesInPlace() async throws {
+        let fixture = try Fixture()
+        var recording = try fixture.makeRecording("roadmap")
+        recording = try fixture.library.writeSummary("S", for: recording)
+        await fixture.change(recording)
+        recording = try fixture.library.rename(recording, to: "Roadmap")
+        await fixture.change(recording)
+        #expect(fixture.vaultFiles() == ["Roadmap.md"])
+    }
+
+    @Test func noteWithTheRecordingsIDIsAdoptedWhenTheMapIsLost() async throws {
+        let fixture = try Fixture()
+        var recording = try fixture.makeRecording("Adopt")
+        recording = try fixture.library.writeSummary("One", for: recording)
+        await fixture.change(recording)
+
+        // A fresh map (another state file): unchanged note → adopted, no "Adopt 2.md".
+        let fresh = NotesSyncController(configuration: .init(
+            defaults: fixture.defaults, bookmarkKey: "fresh", stateURL: nil,
+            debounceInterval: .milliseconds(10), retryInterval: .milliseconds(20),
+            timeZone: TimeZone(identifier: "Asia/Jakarta")!, loadsSavedFolder: false
+        ))
+        fresh.setFolder(fixture.vault, persist: false)
+        fresh.noteChanged(recording, settings: fixture.settings)
+        await fresh.waitUntilIdle()
+        #expect(fixture.vaultFiles() == ["Adopt.md"])
+        #expect(fresh.record(for: recording.id)?.relativePath == "Adopt.md")
+        try fixture.library.writeSummary("Two", for: recording)
+        fresh.noteChanged(recording, settings: fixture.settings)
+        await fresh.waitUntilIdle()
+        #expect(fixture.note("Adopt.md")?.contains("Two") == true)
+        #expect(fixture.vaultFiles() == ["Adopt.md"])
+
+        // Another fresh map and a changed note: it may hold the user's edits → kept, copy written.
+        let edited = (fixture.note("Adopt.md") ?? "") + "mine\n"
+        try edited.write(to: fixture.vault.appendingPathComponent("Adopt.md"), atomically: true, encoding: .utf8)
+        let third = NotesSyncController(configuration: .init(
+            defaults: fixture.defaults, bookmarkKey: "third", stateURL: nil,
+            debounceInterval: .milliseconds(10), retryInterval: .milliseconds(20),
+            timeZone: TimeZone(identifier: "Asia/Jakarta")!, loadsSavedFolder: false
+        ))
+        third.setFolder(fixture.vault, persist: false)
+        third.noteChanged(recording, settings: fixture.settings)
+        await third.waitUntilIdle()
+        #expect(fixture.note("Adopt.md") == edited)
+        #expect(fixture.vaultFiles() == ["Adopt (MSR update).md", "Adopt.md"])
+    }
+
+    @Test func unreadableNoteIsNotTreatedAsDeleted() async throws {
+        let fixture = try Fixture()
+        var recording = try fixture.makeRecording("Locked")
+        recording = try fixture.library.writeSummary("One", for: recording)
+        await fixture.change(recording)
+        let url = fixture.vault.appendingPathComponent("Locked.md")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        try fixture.library.writeSummary("Two", for: recording)
+        await fixture.change(recording)
+        #expect(fixture.controller.record(for: recording.id)?.detached == false)
+        #expect(fixture.controller.attention != nil)
+        fixture.controller.clearFolder(persist: false)
+    }
+
+    @Test func turningTheSyncOffDuringAnOutageIsNotARecovery() async throws {
+        let fixture = try Fixture()
+        var recording = try fixture.makeRecording("Outage")
+        recording = try fixture.library.writeSummary("A", for: recording)
+        let parked = fixture.root.appendingPathComponent("Parked", isDirectory: true)
+        try FileManager.default.moveItem(at: fixture.vault, to: parked)
+        await fixture.change(recording)
+        #expect(fixture.controller.attention != nil)
+        fixture.settings.notesSyncEnabled = false
+        fixture.controller.updateSettings(fixture.settings)
+        try? await Task.sleep(for: .milliseconds(100))
+        await fixture.controller.waitUntilIdle()
+        #expect(!fixture.events.contains(.recovered))
+        #expect(fixture.controller.attention != nil)
+        fixture.controller.clearFolder(persist: false)
+    }
+
     private func waitUntil(timeout: TimeInterval = 5, _ condition: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

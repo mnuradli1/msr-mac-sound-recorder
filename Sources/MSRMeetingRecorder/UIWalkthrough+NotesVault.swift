@@ -83,8 +83,17 @@ enum NotesFolderWalkthroughStep {
         let copy = try require(try? String(contentsOf: copyURL, encoding: .utf8), "no '\(copyURL.lastPathComponent)' was written")
         try check(copy.contains(secondMarker), "conflict copy lacks the latest summary")
 
+        // 4. "Save All Existing Notes…" (the action behind its confirmation).
+        let eligible = viewModel.notesSyncEligibleRecordings.count
+        try check(eligible >= 1, "no recording is eligible for Save All")
+        viewModel.saveAllNotesToFolder()
+        await viewModel.notesSync.waitUntilIdle()
+        try check(viewModel.notesSync.bulkProgress == nil, "Save All did not finish")
+        try check(viewModel.statusMessage.hasPrefix("Saved notes for"), "status after Save All: '\(viewModel.statusMessage)'")
+        try check((try? String(contentsOf: noteURL, encoding: .utf8)) == external, "Save All overwrote the externally edited note")
+
         return "Save Notes to Folder → \(noteURL.lastPathComponent) (front matter + transcript); summary edit → note updated; "
-            + "external edit kept, update in '\(copyURL.lastPathComponent)'"
+            + "external edit kept, update in '\(copyURL.lastPathComponent)'; Save All (\(eligible)) → '\(viewModel.statusMessage)'"
     }
 
     /// Types `text` into the summary the way the editor does (autosave), then

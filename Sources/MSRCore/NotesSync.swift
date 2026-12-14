@@ -265,15 +265,26 @@ public struct NotesSyncRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// The recording → note map, scoped to one folder: choosing another folder
-/// starts with an empty map (notes in the old folder are left alone).
+/// The recording → note maps, one per notes folder (keyed by its standardized
+/// path): switching folders and back keeps each folder's notes attached.
 public struct NotesSyncState: Codable, Equatable, Sendable {
-    public var folderPath: String?
-    public var records: [UUID: NotesSyncRecord]
+    public var folders: [String: [UUID: NotesSyncRecord]]
 
-    public init(folderPath: String? = nil, records: [UUID: NotesSyncRecord] = [:]) {
-        self.folderPath = folderPath
-        self.records = records
+    public init(folders: [String: [UUID: NotesSyncRecord]] = [:]) {
+        self.folders = folders
+    }
+
+    public static func key(for folder: URL) -> String {
+        folder.standardizedFileURL.path
+    }
+
+    public func records(in folder: URL) -> [UUID: NotesSyncRecord] {
+        folders[Self.key(for: folder)] ?? [:]
+    }
+
+    public subscript(folder: URL, recordingID: UUID) -> NotesSyncRecord? {
+        get { folders[Self.key(for: folder)]?[recordingID] }
+        set { folders[Self.key(for: folder), default: [:]][recordingID] = newValue }
     }
 }
 

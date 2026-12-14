@@ -6,12 +6,14 @@ import MSRCore
 /// a status line or one dismissible notice; never an alert per write).
 enum NotesSyncEvent: Equatable {
     /// A note was written (created, updated or renamed).
-    case wrote(recordingID: UUID, fileName: String)
+    case wrote(recordingID: UUID, fileName: String, mode: NotesSyncMode)
+    /// A manual save found the note already up to date (or nothing to save).
+    case unchanged(recordingID: UUID, fileName: String?)
     /// The user changed the note in the folder; MSR wrote `copyName` beside it.
-    /// Sent once per conflict.
+    /// Sent once per conflict (and for every manual save that meets one).
     case conflict(recordingID: UUID, fileName: String, copyName: String)
     /// The note could not be written (folder missing/unmounted, permission…).
-    /// Sent once when the sync starts failing, not for every write.
+    /// Sent once when the sync starts failing (and for a manual save), not for every write.
     case failing(NotesSyncFailure)
     /// Writes work again after `failing`.
     case recovered
@@ -24,7 +26,7 @@ enum NotesSyncEvent: Equatable {
 enum NotesSyncFailure: Equatable, Sendable {
     /// The folder is missing, unmounted or not a folder (its name).
     case folderUnavailable(String)
-    /// Writing failed (permission, disk full…): the system's description.
+    /// Reading or writing failed (permission, disk full…): the system's description.
     case writeFailed(String)
 }
 
@@ -36,7 +38,8 @@ enum NotesSyncFailure: Equatable, Sendable {
 ///   one at a time on a background task: reading the sidecars briefly under
 ///   `LibraryIO`, then writing to the folder outside that lock.
 /// - The recording → note map (file name, hash of the last bytes written) is
-///   kept in a small JSON file, scoped to the folder.
+///   kept per folder in a small JSON file. A note whose front matter carries
+///   the recording's `msr_id` is recognised even when the map lost it.
 /// - Never touches `workflowState`; works while a recording runs.
 @MainActor
 final class NotesSyncController: ObservableObject {
@@ -54,20 +57,26 @@ final class NotesSyncController: ObservableObject {
 
         static let bookmarkDefaultsKey = "app.msr.notesFolderBookmark"
 
-        /// The app's configuration. UI scenario/snapshot runs never read or write
-        /// the user's notes folder or map: they start without a folder
-        /// (`MSR_UI_SNAPSHOT_NOTES_FOLDER` sets one for snapshots).
+        /// Where the folder's path is kept beside its bookmark: a vault that is
+        /// unmounted at launch (bookmark unresolvable) still shows, and is
+        /// retried, instead of looking unconfigured.
+        var pathKey: String { bookmarkKey + ".path" }
+
+        /// The app's configuration. UI scenario/snapshot runs and tests never
+        /// read or write the user's notes folder or map: they start without a
+        /// folder (`MSR_UI_SNAPSHOT_NOTES_FOLDER` sets one for snapshots).
         static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> Configuration {
             let isolated = environment["MSR_UI_SCENARIO"] != nil || environment["MSR_UI_SNAPSHOT_PATH"] != nil
                 || environment["XCTestConfigurationFilePath"] != nil
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
+            let stateURL = support
+                .appendingPathComponent("MSR Meeting Recorder", isDirectory: true)
+                .appendingPathComponent("notes-sync.json")
             return Configuration(
                 defaults: .standard,
                 bookmarkKey: bookmarkDefaultsKey,
-                stateURL: isolated ? nil : support
-                    .appendingPathComponent("MSR Meeting Recorder", isDirectory: true)
-                    .appendingPathComponent("notes-sync.json"),
+                stateURL: isolated ? nil : stateURL,
                 debounceInterval: .seconds(2),
                 retryInterval: .seconds(30),
                 timeZone: .current,
@@ -81,12 +90,12 @@ final class NotesSyncController: ObservableObject {
         var total: Int
     }
 
-    /// The notes folder, when one is chosen and its bookmark resolves.
+    /// The notes folder, when one is chosen.
     @Published private(set) var folderURL: URL?
-    /// Why the last write failed, while writes keep failing ("needs attention").
+    /// Why writes are failing, while they keep failing ("needs attention").
     @Published private(set) var attention: NotesSyncFailure?
     @Published private(set) var bulkProgress: BulkProgress?
-    /// File name of the most recent note written (Settings shows it).
+    /// File name of the most recent note written.
     @Published private(set) var lastWrittenFileName: String?
 
     var onEvent: ((NotesSyncEvent) -> Void)?
@@ -96,6 +105,7 @@ final class NotesSyncController: ObservableObject {
     private var securityScopedURL: URL?
     private var state = NotesSyncState()
     private var stateLoaded = false
+    private var stateSaveChain: Task<Void, Never>?
     private var pending: [UUID: PendingWrite] = [:]
     private var debounceTasks: [UUID: Task<Void, Never>] = [:]
     private var queue: [UUID] = []
@@ -114,35 +124,51 @@ final class NotesSyncController: ObservableObject {
 
     init(configuration: Configuration = .standard()) {
         self.configuration = configuration
-        if configuration.loadsSavedFolder, let bookmark = configuration.defaults.data(forKey: configuration.bookmarkKey) {
-            var stale = false
-            if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale)
-                ?? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
-                if url.startAccessingSecurityScopedResource() { securityScopedURL = url }
-                folderURL = url
-                if stale, let refreshed = Self.bookmark(for: url) {
-                    configuration.defaults.set(refreshed, forKey: configuration.bookmarkKey)
-                }
-            }
+        guard configuration.loadsSavedFolder else { return }
+        if let bookmark = configuration.defaults.data(forKey: configuration.bookmarkKey), resolveBookmark(bookmark) {
+            return
         }
+        if let path = configuration.defaults.string(forKey: configuration.pathKey), !path.isEmpty {
+            folderURL = URL(fileURLWithPath: path, isDirectory: true)
+        }
+    }
+
+    /// Resolves the saved bookmark (security-scoped, else plain) into `folderURL`.
+    private func resolveBookmark(_ bookmark: Data) -> Bool {
+        var stale = false
+        let resolved: URL
+        do {
+            resolved = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale)
+        } catch {
+            guard let plain = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                return false
+            }
+            resolved = plain
+        }
+        securityScopedURL?.stopAccessingSecurityScopedResource()
+        securityScopedURL = resolved.startAccessingSecurityScopedResource() ? resolved : nil
+        folderURL = resolved
+        if stale, let refreshed = Self.bookmark(for: resolved) {
+            configuration.defaults.set(refreshed, forKey: configuration.bookmarkKey)
+        }
+        return true
     }
 
     // MARK: Folder
 
-    /// Uses `url` as the notes folder and saves its bookmark (`persist`).
-    /// A different folder starts with an empty recording → note map.
+    /// Uses `url` as the notes folder and saves its bookmark and path
+    /// (`persist`). Each folder keeps its own recording → note map.
     func setFolder(_ url: URL, persist: Bool = true) {
         securityScopedURL?.stopAccessingSecurityScopedResource()
         securityScopedURL = url.startAccessingSecurityScopedResource() ? url : nil
         folderURL = url
-        if persist, let bookmark = Self.bookmark(for: url) {
-            configuration.defaults.set(bookmark, forKey: configuration.bookmarkKey)
+        if persist {
+            if let bookmark = Self.bookmark(for: url) {
+                configuration.defaults.set(bookmark, forKey: configuration.bookmarkKey)
+            }
+            configuration.defaults.set(url.path, forKey: configuration.pathKey)
         }
         loadStateIfNeeded()
-        if state.folderPath != url.standardizedFileURL.path {
-            state = NotesSyncState(folderPath: url.standardizedFileURL.path)
-            saveState()
-        }
         failed = [:]
         retryTask?.cancel()
         retryTask = nil
@@ -155,14 +181,21 @@ final class NotesSyncController: ObservableObject {
         securityScopedURL?.stopAccessingSecurityScopedResource()
         securityScopedURL = nil
         folderURL = nil
-        if persist { configuration.defaults.removeObject(forKey: configuration.bookmarkKey) }
+        if persist {
+            configuration.defaults.removeObject(forKey: configuration.bookmarkKey)
+            configuration.defaults.removeObject(forKey: configuration.pathKey)
+        }
         attention = nil
         failed = [:]
+        retryTask?.cancel()
+        retryTask = nil
     }
 
     private static func bookmark(for url: URL) -> Data? {
-        (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
-            ?? (try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil))
+        if let scoped = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            return scoped
+        }
+        return try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
     // MARK: Requests
@@ -218,9 +251,24 @@ final class NotesSyncController: ObservableObject {
         self.settings = settings
     }
 
+    /// Settings → Retry: retries the failed writes; with none left (e.g. the
+    /// sync was turned off meanwhile) the warning is simply cleared.
+    func retryNow() {
+        if failed.isEmpty {
+            attention = nil
+            return
+        }
+        retryFailed()
+    }
+
     /// Retries the writes that failed (folder back, permission fixed).
     func retryFailed() {
         guard !failed.isEmpty else { return }
+        // A vault that was unmounted at launch: its bookmark may resolve now.
+        if securityScopedURL == nil, configuration.loadsSavedFolder,
+           let bookmark = configuration.defaults.data(forKey: configuration.bookmarkKey) {
+            _ = resolveBookmark(bookmark)
+        }
         let writes = failed
         failed = [:]
         for (id, write) in writes where pending[id] == nil && !queue.contains(id) {
@@ -231,16 +279,17 @@ final class NotesSyncController: ObservableObject {
     /// The note file for `recordingID` in the current folder, when MSR wrote one.
     func noteURL(for recordingID: UUID) -> URL? {
         loadStateIfNeeded()
-        guard let folderURL, let record = state.records[recordingID], !record.detached else { return nil }
+        guard let folderURL, let record = state[folderURL, recordingID], !record.detached else { return nil }
         return folderURL.appendingPathComponent(record.relativePath)
     }
 
     func record(for recordingID: UUID) -> NotesSyncRecord? {
         loadStateIfNeeded()
-        return state.records[recordingID]
+        guard let folderURL else { return nil }
+        return state[folderURL, recordingID]
     }
 
-    /// Fires every pending debounce now (tests, walkthrough, app quit).
+    /// Fires every pending debounce now (tests and the walkthrough).
     func flushPending() {
         let ids = Array(debounceTasks.keys)
         for id in ids {
@@ -296,6 +345,7 @@ final class NotesSyncController: ObservableObject {
             guard let write = pending.removeValue(forKey: id) else { continue }
             await perform(write)
         }
+        await stateSaveChain?.value
         worker = nil
         notifyIdleIfNeeded()
     }
@@ -313,6 +363,12 @@ final class NotesSyncController: ObservableObject {
             finishBulkItem(id, wrote: false)
             return
         }
+        let records: [UUID: NotesSyncRecord] = state.records(in: folderURL)
+        var otherFileNames = Set<String>()
+        for (otherID, record) in records where otherID != id {
+            otherFileNames.insert(record.relativePath)
+            if let copy = record.conflictRelativePath { otherFileNames.insert(copy) }
+        }
         let job = NotesWriteJob(
             recording: write.recording,
             folderURL: folderURL,
@@ -320,46 +376,48 @@ final class NotesSyncController: ObservableObject {
             enabled: settings.notesSyncEnabled,
             trigger: settings.notesSyncWhen,
             template: settings.notesFileNameTemplate,
-            record: state.records[id],
-            otherFileNames: Set(state.records.filter { $0.key != id }.flatMap { [$0.value.relativePath, $0.value.conflictRelativePath].compactMap { $0 } }),
+            record: records[id],
+            otherFileNames: otherFileNames,
             timeZone: configuration.timeZone
         )
-        let outcome = await Task.detached(priority: .utility) { NotesWriter.perform(job) }.value
-        apply(outcome, for: write)
+        let outcome: NotesWriteOutcome = await Task.detached(priority: .utility) { NotesWriter.perform(job) }.value
+        apply(outcome, for: write, folder: folderURL)
     }
 
-    private func apply(_ outcome: NotesWriteOutcome, for write: PendingWrite) {
+    private func apply(_ outcome: NotesWriteOutcome, for write: PendingWrite, folder: URL) {
         let id = write.recording.id
+        let manual = write.mode == .manual
         var wrote = false
         switch outcome {
-        case .skipped:
-            break
+        case .skipped(let reason, let fileName):
+            if manual { onEvent?(.unchanged(recordingID: id, fileName: reason == .upToDate ? fileName : nil)) }
         case .recordingGone:
             break
         case .wrote(let record, let fileName):
-            state.records[id] = record
+            state[folder, id] = record
             saveState()
             lastWrittenFileName = fileName
             wrote = true
-            onEvent?(.wrote(recordingID: id, fileName: fileName))
+            onEvent?(.wrote(recordingID: id, fileName: fileName, mode: write.mode))
         case .detached(let record):
-            state.records[id] = record
+            state[folder, id] = record
             saveState()
         case .conflict(let record, let fileName, let copyName, let firstTime):
-            state.records[id] = record
+            state[folder, id] = record
             saveState()
             wrote = true
-            if firstTime {
+            if firstTime || manual {
                 onEvent?(.conflict(recordingID: id, fileName: fileName, copyName: copyName))
             }
         case .failed(let failure):
             failed[id] = write
             let firstFailure = attention == nil
             attention = failure
-            if firstFailure { onEvent?(.failing(failure)) }
+            if firstFailure || manual { onEvent?(.failing(failure)) }
             scheduleRetry()
         }
-        if !outcome.isFailure, failed.isEmpty, attention != nil {
+        // Only an outcome that reached the folder proves it works again.
+        if outcome.reachedFolder, failed.isEmpty, attention != nil {
             attention = nil
             retryTask?.cancel()
             retryTask = nil
@@ -404,14 +462,14 @@ final class NotesSyncController: ObservableObject {
            let decoded = try? JSONDecoder().decode(NotesSyncState.self, from: data) {
             state = decoded
         }
-        if let folderURL, state.folderPath != folderURL.standardizedFileURL.path {
-            state = NotesSyncState(folderPath: folderURL.standardizedFileURL.path)
-        }
     }
 
+    /// Writes the map off the main actor; saves are chained so they land in order.
     private func saveState() {
         guard let url = configuration.stateURL, let data = try? JSONEncoder().encode(state) else { return }
-        Task.detached(priority: .utility) {
+        let previous = stateSaveChain
+        stateSaveChain = Task.detached(priority: .utility) {
+            await previous?.value
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
@@ -434,7 +492,8 @@ struct NotesWriteJob: Sendable {
 }
 
 enum NotesWriteOutcome: Sendable {
-    case skipped(NotesSyncSkipReason)
+    /// `fileName`: the recorded note, when there is one.
+    case skipped(NotesSyncSkipReason, fileName: String?)
     /// The recording was removed from the library: nothing is written (and its note is kept).
     case recordingGone
     case wrote(NotesSyncRecord, fileName: String)
@@ -442,9 +501,13 @@ enum NotesWriteOutcome: Sendable {
     case conflict(NotesSyncRecord, fileName: String, copyName: String, firstTime: Bool)
     case failed(NotesSyncFailure)
 
-    var isFailure: Bool {
-        if case .failed = self { return true }
-        return false
+    /// The writer looked at the folder and it was usable.
+    var reachedFolder: Bool {
+        switch self {
+        case .wrote, .detached, .conflict: true
+        case .skipped(let reason, _): reason == .upToDate
+        case .recordingGone, .failed: false
+        }
     }
 }
 
@@ -477,17 +540,44 @@ enum NotesWriter {
         let data = Data(content.utf8)
         let newHash = MeetingNotesDocument.sha256(data)
 
-        let record = job.record
+        var record = job.record
         let base = NotesFileNameTemplate.resolve(job.template, title: recording.displayName, date: recording.startedAt, timeZone: job.timeZone)
-        let ownName = record.flatMap { $0.detached ? nil : $0.relativePath }
+        let ownName: String? = record.flatMap { $0.detached ? nil : $0.relativePath.lowercased() }
+        let idLine = "msr_id: \(recording.id.uuidString)"
+        // A file carrying this recording's msr_id is its own note (the map lost it).
+        var adoptedName: String?
         let desiredName = NotesFileNameTemplate.uniqueFileName(base: base) { name in
-            if name == ownName { return false }
+            // Case-insensitive: a case-only title change renames the note itself.
+            if name.lowercased() == ownName { return false }
             if job.otherFileNames.contains(name) || name == record?.conflictRelativePath { return true }
-            return fileManager.fileExists(atPath: folder.appendingPathComponent(name).path)
+            let url = folder.appendingPathComponent(name)
+            guard fileManager.fileExists(atPath: url.path) else { return false }
+            if record == nil, adoptedName == nil, frontMatter(of: url).contains(idLine) {
+                adoptedName = name
+                return false
+            }
+            return true
         }
+
         let fileState: NotesFileState
-        if let record, folderAvailable, let existing = try? Data(contentsOf: folder.appendingPathComponent(record.relativePath)) {
-            fileState = .present(hash: MeetingNotesDocument.sha256(existing))
+        if let current = record, folderAvailable {
+            let url = folder.appendingPathComponent(current.relativePath)
+            if fileManager.fileExists(atPath: url.path) {
+                // Unreadable is not deleted: never detach on a read error.
+                guard let existing = try? Data(contentsOf: url) else {
+                    return .failed(.writeFailed("\u{201C}\(current.relativePath)\u{201D} could not be read."))
+                }
+                fileState = .present(hash: MeetingNotesDocument.sha256(existing))
+            } else {
+                fileState = .missing
+            }
+        } else if let adoptedName, folderAvailable, let existing = try? Data(contentsOf: folder.appendingPathComponent(adoptedName)) {
+            // Adopt the file: unchanged content is simply up to date; anything
+            // else may be the user's edits and is handled as a conflict.
+            let existingHash = MeetingNotesDocument.sha256(existing)
+            let adopted = NotesSyncRecord(relativePath: adoptedName, contentHash: existingHash == newHash ? newHash : "")
+            record = adopted
+            fileState = .present(hash: existingHash)
         } else {
             fileState = .missing
         }
@@ -505,7 +595,10 @@ enum NotesWriter {
         do {
             switch decision {
             case .skip(let reason):
-                return .skipped(reason)
+                if reason == .upToDate, let record, record != job.record {
+                    return .wrote(record, fileName: record.relativePath)
+                }
+                return .skipped(reason, fileName: record?.relativePath)
             case .folderUnavailable:
                 return .failed(.folderUnavailable(folder.lastPathComponent))
             case .create:
@@ -514,10 +607,12 @@ enum NotesWriter {
             case .update(let renameTo):
                 var updated = record ?? NotesSyncRecord(relativePath: desiredName, contentHash: newHash)
                 if let renameTo {
-                    try fileManager.moveItem(
-                        at: folder.appendingPathComponent(updated.relativePath),
-                        to: folder.appendingPathComponent(renameTo)
-                    )
+                    // rename(2): atomic, and handles case-only renames.
+                    let source = folder.appendingPathComponent(updated.relativePath).path
+                    let destination = folder.appendingPathComponent(renameTo).path
+                    if Darwin.rename(source, destination) != 0 {
+                        throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: destination])
+                    }
                     updated.relativePath = renameTo
                 }
                 if newHash != updated.contentHash {
@@ -530,7 +625,7 @@ enum NotesWriter {
                 updated.detached = true
                 return .detached(updated)
             case .conflict:
-                guard var updated = record else { return .skipped(.upToDate) }
+                guard var updated = record else { return .skipped(.upToDate, fileName: nil) }
                 let firstTime = updated.conflictRelativePath == nil
                 let copyName = updated.conflictRelativePath ?? NotesFileNameTemplate.conflictFileName(for: updated.relativePath)
                 let copyURL = folder.appendingPathComponent(copyName)
@@ -551,5 +646,13 @@ enum NotesWriter {
             let stillThere = fileManager.fileExists(atPath: folder.path)
             return .failed(stillThere ? .writeFailed(error.localizedDescription) : .folderUnavailable(folder.lastPathComponent))
         }
+    }
+
+    /// The first 2 KB of `url` (enough for the front matter).
+    private static func frontMatter(of url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: 2_048)) ?? Data()
+        return String(decoding: data, as: UTF8.self)
     }
 }
