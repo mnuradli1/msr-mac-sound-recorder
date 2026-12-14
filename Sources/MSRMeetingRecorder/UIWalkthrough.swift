@@ -454,16 +454,25 @@ final class UIWalkthrough {
         let detail: String
     }
 
+    /// Thrown by a step whose remaining checks need a real provider key while
+    /// `MSR_UI_WALKTHROUGH_SKIP_LIVE=1` (CI): reported as ok + skipped.
+    private struct StepSkipped: Error {
+        let detail: String
+    }
+
     private static let settingsTitle = "MSR Settings"
 
     private let viewModel: AppViewModel
     private let ax = AXDriver()
     private var passed = 0
     private var failed = 0
+    private var skipped = 0
     private var walkthroughRecordingID: UUID?
     private var observedStates: [RecordingWorkflowState] = []
     private var cancellables = Set<AnyCancellable>()
     private let environment = ProcessInfo.processInfo.environment
+    /// `MSR_UI_WALKTHROUGH_SKIP_LIVE=1`: no real provider key (CI); live checks are skipped.
+    private var skipLive: Bool { environment["MSR_UI_WALKTHROUGH_SKIP_LIVE"] == "1" }
 
     private init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -507,8 +516,22 @@ final class UIWalkthrough {
         window?.makeKeyAndOrderFront(nil)
         _ = await ax.waitUntil(timeout: 2) { window?.isKeyWindow == true }
         // The first AX request switches SwiftUI's accessibility on; wait for the tree.
-        _ = await ax.waitFor(AXDriver.Query(identifier: "msr.recordingBar.record"), timeout: 5)
+        if await ax.waitFor(AXDriver.Query(identifier: "msr.recordingBar.record"), timeout: 5) == nil {
+            Self.exitIfAccessibilityUnavailable()
+        }
         return window
+    }
+
+    /// On a host where AX requests to the own pid are refused (e.g. a CI runner
+    /// session without accessibility), report "unsupported" and exit 0 instead
+    /// of failing every step.
+    private static func exitIfAccessibilityUnavailable() {
+        var role: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXRoleAttribute as CFString, &role)
+        guard error != .success else { return }
+        let reason = "AX request to own pid failed (AXError \(error.rawValue)); AXIsProcessTrusted=\(AXIsProcessTrusted())"
+        write("{\"walkthrough\":\"unsupported\",\"reason\":\(json(reason))}")
+        exit(0)
     }
 
     private func mainWindow() -> NSWindow? {
@@ -814,12 +837,14 @@ final class UIWalkthrough {
     }
 
     private func recordViaButton() async throws -> String {
-        try check(viewModel.credentialAvailable(for: viewModel.settings.provider),
+        try check(skipLive || viewModel.credentialAvailable(for: viewModel.settings.provider),
                   "no API key for \(viewModel.settings.provider.displayName)")
         // Both switches must already be on from step 6's presses on the Settings
         // controls; this step never sets them programmatically.
         try check(viewModel.settings.autoTranscribe, "autoTranscribe is off: step 6 should have left the toggle on")
         try check(viewModel.settings.autoTitle, "autoTitle is off: step 6 should have left it at its default (on)")
+        // Skip-live: no real key, so nothing may be sent to a provider.
+        if skipLive { viewModel.settings.autoTranscribe = false }
         let existing = Set(viewModel.recordings.map(\.id))
         let recordQuery = AXDriver.Query(identifier: "msr.recordingBar.record")
 
@@ -842,6 +867,14 @@ final class UIWalkthrough {
         try check(observedStates.contains(.saved), "workflowState never reached .saved (\(observedStates))")
         let recording = try require(viewModel.recordings.first { !existing.contains($0.id) }, "new recording missing")
         walkthroughRecordingID = recording.id
+        if skipLive {
+            viewModel.settings.autoTranscribe = true
+            // Steps 8a–8e need a transcript: hand them the fixture recording that has one.
+            if let fixture = viewModel.filteredRecordings.first(where: { FileManager.default.fileExists(atPath: $0.transcriptSegmentsURL.path) }) {
+                _ = try await select(fixture)
+            }
+            throw StepSkipped(detail: "'\(startLabel)' → isRecording, label 'Stop Recording'; stop → .saved, new recording; transcription + auto-title skipped: no provider key")
+        }
 
         var job: TranscriptionJob?
         let finished = await ax.waitUntil(timeout: 120) {
@@ -1557,6 +1590,9 @@ final class UIWalkthrough {
         do {
             let detail = try await body()
             record(name, ok: true, detail: detail)
+        } catch let skip as StepSkipped {
+            skipped += 1
+            Self.write("{\"step\":\(Self.json(name)),\"ok\":true,\"skipped\":true,\"detail\":\(Self.json(skip.detail))}")
         } catch let failure as StepFailure {
             record(name, ok: false, detail: failure.detail)
         } catch {
@@ -1574,7 +1610,7 @@ final class UIWalkthrough {
 
     private func finish() {
         cancellables.removeAll()
-        Self.write("{\"walkthrough\":\"done\",\"passed\":\(passed),\"failed\":\(failed)}")
+        Self.write("{\"walkthrough\":\"done\",\"passed\":\(passed),\"failed\":\(failed),\"skipped\":\(skipped)}")
         if environment["MSR_UI_SNAPSHOT_PATH"]?.isEmpty == false {
             return
         }
