@@ -5,12 +5,14 @@ import Foundation
 /// - `redactSecrets`: API keys (`sk-…`, `sk_…`), bearer tokens and
 ///   `api_key=`/`token:`/`xi-api-key:` assignments (the rules `CrashLogService`
 ///   has always applied).
-/// - `redactPaths`: the home folder and any `/Users/<name>` prefix become `~`.
+/// - `redactPaths`: the home folder and any `/Users/<name>` prefix become `~`;
+///   the account name anywhere else becomes `[user]`.
 /// - `redactTerms`: literal, case-insensitive removal of known sensitive
 ///   strings (recording titles and file names), longest first.
 public enum DiagnosticsRedactor {
     public static let secretPlaceholder = "[REDACTED]"
     public static let recordingPlaceholder = "[recording]"
+    public static let userPlaceholder = "[user]"
 
     // Pattern strings (compiled per call): keeps the statics plainly
     // `Sendable` for the Swift 6.0 checker on every SDK.
@@ -41,7 +43,14 @@ public enum DiagnosticsRedactor {
         if home.count > 1 {
             result = result.replacingOccurrences(of: home, with: "~")
         }
-        return replacing(userPathPattern, in: result, with: "~")
+        result = replacing(userPathPattern, in: result, with: "~")
+        // The account name also appears outside `/Users/<name>` (temporary
+        // folders such as `/private/tmp/-Users-<name>-…`, other volumes).
+        let user = (home as NSString).lastPathComponent
+        if user.count >= 3, user != "~" {
+            result = result.replacingOccurrences(of: user, with: userPlaceholder, options: [.caseInsensitive])
+        }
+        return result
     }
 
     /// Removes every term (case-insensitive), longest first. Terms shorter than

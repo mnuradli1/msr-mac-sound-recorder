@@ -283,6 +283,13 @@ struct DiagnosticsBundleTests {
         #expect(!redacted.contains("someone.else"))
         #expect(!redacted.localizedCaseInsensitiveContains(Self.title))
         #expect(redacted.contains("~/Music/MSR Recordings/[recording].m4a"))
+        // The account name outside a /Users/ prefix (temporary folders, other volumes).
+        let elsewhere = DiagnosticsRedactor.redact(
+            "/private/tmp/claude-501/-Users-jane.doe-Documents/x and /Volumes/Backup/Jane.Doe/MSR",
+            homeDirectory: Self.home
+        )
+        #expect(!elsewhere.localizedCaseInsensitiveContains("jane.doe"))
+        #expect(elsewhere.contains("-Users-[user]-Documents"))
         // Terms under three characters are ignored, so ordinary words survive.
         #expect(redacted.contains("failed"))
     }
@@ -347,6 +354,45 @@ struct DiagnosticsBundleTests {
         #expect(log.entries.count == 200)
         #expect(log.entries.first?.message == "message 50")
         #expect(log.entries.last?.message == "message 249")
+    }
+
+    /// A title named in a status message is scrubbed even after the recording
+    /// was renamed or deleted (it is no longer in the library at export time).
+    @MainActor
+    @Test func titlesOfRenamedAndDeletedRecordingsDoNotSurviveInStatusMessages() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let library = fixture.folder.appendingPathComponent("library", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let clip = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/meeting-en.m4a")
+        let capture = library.appendingPathComponent("capture.m4a")
+        try FileManager.default.copyItem(at: clip, to: capture)
+        let renamedTitle = "Merger talks with Globex"
+        _ = try RecordingLibrary(folderURL: library).finishRecording(
+            temporaryAudioURL: capture, requestedName: renamedTitle, source: .microphone,
+            startedAt: Date(timeIntervalSince1970: 10), endedAt: Date(timeIntervalSince1970: 20)
+        )
+        let model = AppViewModel(recorder: FileReplayRecorder(clipURL: clip), recordingsFolderOverride: library)
+        model.settingsPersistenceSuspended = true
+        model.settings.language = .english
+        model.startDistributionServices(isolatedHost: true)
+        model.loadRecordings()
+        let recording = try #require(model.recordings.first)
+        #expect(recording.displayName == renamedTitle)
+        model.statusMessage = "Showing \(recording.displayName) in Finder"
+        model.delete(recording)
+        #expect(model.recordings.isEmpty)
+
+        let zip = fixture.folder.appendingPathComponent("deleted.zip")
+        try await model.exportDiagnostics(to: zip, crashLogFolder: fixture.crashFolder)
+        let entries = DiagnosticsBundle.makeEntries(model.diagnosticsInput(crashLogFolder: fixture.crashFolder))
+        let status = String(decoding: try #require(entries.first { $0.name == "status-messages.json" }).data, as: UTF8.self)
+        #expect(status.contains("[recording]"))
+        let everything = entries.map { String(decoding: $0.data, as: UTF8.self) }.joined()
+        #expect(!everything.localizedCaseInsensitiveContains(renamedTitle))
+        #expect(!everything.localizedCaseInsensitiveContains("Globex"))
     }
 
     @MainActor

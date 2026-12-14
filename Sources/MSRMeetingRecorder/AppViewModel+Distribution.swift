@@ -12,7 +12,7 @@ extension AppViewModel {
     /// awaited, so launch is not blocked; silent unless a newer version exists).
     /// - Parameter isolatedHost: a test host with an overridden library folder.
     func startDistributionServices(isolatedHost: Bool) {
-        distribution.attach(statusMessages: $statusMessage)
+        distribution.attach(statusMessages: $statusMessage, recordings: $recordings)
         showSnapshotUpdateNoticeIfRequested()
         guard distribution.automaticCheckIsDue(
             enabled: settings.automaticUpdateCheck,
@@ -163,12 +163,10 @@ extension AppViewModel {
 
     /// Captures what the bundle reports, on the main actor, from memory only.
     func diagnosticsInput(crashLogFolder: URL, now: Date = Date()) -> DiagnosticsInput {
-        var terms: [String] = []
+        // Titles seen earlier in this run too (renamed or deleted since).
+        var terms: [String] = Array(distribution.seenRecordingTerms)
         let recordingEntries: [DiagnosticsInput.Recording] = recordings.map { recording in
-            terms.append(recording.displayName)
-            terms.append(recording.storageBaseName)
-            terms.append(recording.metadata.audioFileName)
-            terms.append((recording.metadata.audioFileName as NSString).deletingPathExtension)
+            terms.append(contentsOf: DistributionController.sensitiveTerms(for: recording))
             let facts = recordingRowFacts[recording.id]
             return DiagnosticsInput.Recording(
                 id: recording.id,

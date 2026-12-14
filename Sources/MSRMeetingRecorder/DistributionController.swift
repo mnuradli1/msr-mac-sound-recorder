@@ -65,7 +65,12 @@ final class DistributionController: ObservableObject {
     let commit: String?
 
     private(set) var statusLog = StatusMessageLog()
+    /// Every recording title and file name seen in this run (also after a
+    /// rename or delete), so the diagnostics bundle can scrub them from the
+    /// status messages logged while they were current.
+    private(set) var seenRecordingTerms: Set<String> = []
     private var statusCancellable: AnyCancellable?
+    private var recordingsCancellable: AnyCancellable?
     private var updateTask: Task<Void, Never>?
 
     init(
@@ -85,8 +90,9 @@ final class DistributionController: ObservableObject {
         commit = bundle.object(forInfoDictionaryKey: "MSRGitCommit") as? String
     }
 
-    /// Starts recording status-bar messages (idempotent).
-    func attach(statusMessages: Published<String>.Publisher) {
+    /// Starts recording status-bar messages and the recording names they may
+    /// mention (idempotent).
+    func attach(statusMessages: Published<String>.Publisher, recordings: Published<[RecordingItem]>.Publisher) {
         guard statusCancellable == nil else { return }
         statusCancellable = statusMessages
             .removeDuplicates()
@@ -96,6 +102,23 @@ final class DistributionController: ObservableObject {
                     self.statusLog.append(message, at: self.now())
                 }
             }
+        recordingsCancellable = recordings.sink { [weak self] items in
+            MainActor.assumeIsolated {
+                self?.noteRecordings(items)
+            }
+        }
+    }
+
+    func noteRecordings(_ items: [RecordingItem]) {
+        for item in items {
+            seenRecordingTerms.formUnion(Self.sensitiveTerms(for: item))
+        }
+    }
+
+    /// A recording's title, storage name and audio file name (with and without extension).
+    nonisolated static func sensitiveTerms(for recording: RecordingItem) -> [String] {
+        let audio = recording.metadata.audioFileName
+        return [recording.displayName, recording.storageBaseName, audio, (audio as NSString).deletingPathExtension]
     }
 
     func recordStatus(_ message: String) {
