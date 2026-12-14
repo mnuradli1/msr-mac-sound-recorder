@@ -68,12 +68,12 @@ struct MSRMeetingRecorderApp: App {
                     Task { await viewModel.transcribeSelected() }
                 }
                 .keyboardShortcut("t", modifiers: [.command])
-                .disabled(!viewModel.canRunPrimaryAction)
+                .disabled(!viewModel.canTranscribeSelection)
 
                 Button("Re-transcribe") {
                     Task { await viewModel.retranscribeSelected() }
                 }
-                .disabled(!viewModel.hasTranscript || !viewModel.canRunPrimaryAction)
+                .disabled(!viewModel.hasTranscript || !viewModel.canTranscribeSelection)
 
                 Button("Retry All Failed Transcriptions…") {
                     viewModel.requestRetryAllFailedTranscriptions()
@@ -142,6 +142,9 @@ struct MSRMeetingRecorderApp: App {
                 }
 
                 Divider()
+
+                Button("Delete Audio, Keep Notes…") { viewModel.requestDeleteAudio() }
+                    .disabled(!viewModel.canDeleteAudioOfSelection)
 
                 Button("Delete Recording…") {
                     // ⌘⌫ means "delete to line start" while editing text; keep

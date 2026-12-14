@@ -8,6 +8,9 @@ public enum RecordingLibraryError: Error, LocalizedError, Equatable {
     case recordingNotFound(UUID)
     case speakerNotFound(String)
     case speakerNameInUse(String)
+    /// "Delete Audio, Keep Notes" needs a non-empty transcript: without one the
+    /// recording would keep nothing worth keeping.
+    case transcriptRequiredToRemoveAudio
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +21,7 @@ public enum RecordingLibraryError: Error, LocalizedError, Equatable {
         case .recordingNotFound: "The recording is no longer in the library."
         case let .speakerNotFound(label): "\(label) is not a speaker in this transcript."
         case let .speakerNameInUse(name): "Another speaker is already called \(name)."
+        case .transcriptRequiredToRemoveAudio: "The audio can only be removed from a recording that has a transcript."
         }
     }
 }
@@ -68,6 +72,10 @@ public protocol RecordingLibraryServing: Sendable {
     @discardableResult
     func resetAllSpeakerNames(for recording: RecordingItem) throws -> RecordingItem
     func delete(_ recording: RecordingItem) throws
+    /// Removes only the audio file (and its waveform cache) and marks the
+    /// metadata with `audioRemovedAt`. See `RecordingLibrary.deleteAudioKeepingNotes(_:)`.
+    @discardableResult
+    func deleteAudioKeepingNotes(_ recording: RecordingItem) throws -> RecordingItem
     /// The cached review waveform (`bucketCount` peaks) of `recording`, or `nil`
     /// when there is none or it was made from a different audio file (size or
     /// modification date changed). See `WaveformCacheFile`.
@@ -82,6 +90,12 @@ public protocol RecordingLibraryServing: Sendable {
 }
 
 public extension RecordingLibraryServing {
+    /// Libraries that cannot remove audio (test doubles) refuse.
+    @discardableResult
+    func deleteAudioKeepingNotes(_ recording: RecordingItem) throws -> RecordingItem {
+        throw RecordingLibraryError.invalidMetadata("This library cannot remove audio.")
+    }
+
     func loadWaveformCache(for recording: RecordingItem, bucketCount: Int) -> [Float]? {
         WaveformCacheFile.read(for: recording, bucketCount: bucketCount)
     }
@@ -692,6 +706,58 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
         }
     }
 
+    /// "Delete Audio, Keep Notes": removes the recording's audio file and its
+    /// waveform cache (each with its `DurableFile` backup) and records
+    /// `audioRemovedAt` in the metadata. The transcript, segments, summary and
+    /// metadata stay; `audioFileName` is kept, so the item's ID, storage key
+    /// and file names do not change.
+    ///
+    /// Journaled like `delete(_:)`: a `.delete-<id>.json` journal lists only
+    /// the audio and waveform files and carries `audioRemovedAt`. Completing
+    /// it (now, or on the next load after a crash) writes the flagged metadata
+    /// durably BEFORE removing any file, so the audio is never gone while the
+    /// metadata still says it exists (such an item would not load).
+    ///
+    /// Allowed only when the transcript on disk is non-empty (whitespace
+    /// ignored). Calling it for a recording whose audio is already removed
+    /// returns the stored recording unchanged.
+    ///
+    /// - Throws: `RecordingLibraryError.transcriptRequiredToRemoveAudio`
+    ///   without a transcript; `.recordingNotFound` when it was deleted.
+    @discardableResult
+    public func deleteAudioKeepingNotes(_ recording: RecordingItem) throws -> RecordingItem {
+        LibraryIO.begin(); defer { LibraryIO.end() }
+        let (onDisk, _) = try onDiskRecording(for: recording)
+        if !onDisk.hasAudio { return onDisk }
+        let transcript = (try? String(contentsOf: onDisk.transcriptURL, encoding: .utf8)) ?? ""
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RecordingLibraryError.transcriptRequiredToRemoveAudio
+        }
+        return try indexedWrite(changed: { [$0] }) {
+            let item = try ensureImmutableStorage(onDisk)
+            let removedAt = Date()
+            let files = [item.audioURL, item.waveformURL]
+                .flatMap { [$0.lastPathComponent, DurableFile.backupURL(for: $0).lastPathComponent] }
+            let operation = DeleteJournal(
+                recordingID: item.id,
+                fileNames: files,
+                audioRemovedAt: removedAt,
+                metadataFileName: item.metadataURL.lastPathComponent
+            )
+            let journalURL = try deleteJournalURL(item.id)
+            try write(operation, to: journalURL)
+            try completeDelete(operation, journalURL: journalURL)
+            OwnFileWrites.record([item.audioURL, item.waveformURL].flatMap { [$0, DurableFile.backupURL(for: $0)] })
+            guard let stored = readRecording(item.metadataURL), stored.id == item.id else {
+                throw RecordingLibraryError.recordingNotFound(item.id)
+            }
+            guard !stored.hasAudio else {
+                throw RecordingLibraryError.invalidMetadata("The recording's metadata could not be updated; the audio was kept.")
+            }
+            return stored
+        }
+    }
+
     public func loadWaveformCache(for recording: RecordingItem, bucketCount: Int) -> [Float]? {
         guard recording.folderURL.standardizedFileURL == folderURL else { return nil }
         LibraryIO.begin(); defer { LibraryIO.end() }
@@ -791,9 +857,11 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             fileManager: fileManager
         ) else { return nil }
         let item = RecordingItem(metadata: metadata, folderURL: folderURL)
+        // A missing audio file drops the item, unless its audio was removed
+        // on purpose ("Delete Audio, Keep Notes"): only then is it optional.
         guard item.metadataURL.standardizedFileURL == metadataURL.standardizedFileURL,
               StoragePath.isContained(item.audioURL, in: folderURL),
-              fileManager.fileExists(atPath: item.audioURL.path) else { return nil }
+              !item.hasAudio || fileManager.fileExists(atPath: item.audioURL.path) else { return nil }
         return item
     }
 
@@ -886,7 +954,7 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             }
         }
         let item = RecordingItem(metadata: operation.metadata, folderURL: folderURL)
-        guard fileManager.fileExists(atPath: item.audioURL.path) else {
+        guard !item.hasAudio || fileManager.fileExists(atPath: item.audioURL.path) else {
             throw RecordingLibraryError.audioMissing(item.audioURL.lastPathComponent)
         }
         try write(metadata: operation.metadata, to: item.metadataURL)
@@ -898,6 +966,14 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
     }
 
     private func completeDelete(_ operation: DeleteJournal, journalURL: URL) throws {
+        if let removedAt = operation.audioRemovedAt {
+            // Never remove audio the metadata does not say is removed: an
+            // unreadable (or newer-schema) metadata file keeps its audio.
+            guard try markAudioRemoved(operation, at: removedAt) else {
+                try? fileManager.removeItem(at: journalURL)
+                return
+            }
+        }
         for name in operation.fileNames {
             let url = try StoragePath.containedURL(in: folderURL, fileName: name)
             if fileManager.fileExists(atPath: url.path) {
@@ -905,6 +981,24 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             }
         }
         try? fileManager.removeItem(at: journalURL)
+    }
+
+    /// The first half of an audio removal: the metadata as on disk (read
+    /// like a load, so a newer schema is never rewritten), with
+    /// `audioRemovedAt` set, written durably. Already flagged: left alone.
+    /// Returns `false` when there is no such recording to flag (unreadable
+    /// metadata, another ID): then no file may be removed.
+    private func markAudioRemoved(_ operation: DeleteJournal, at removedAt: Date) throws -> Bool {
+        guard let name = operation.metadataFileName,
+              let url = try? StoragePath.containedURL(in: folderURL, fileName: name),
+              let current = readRecording(url),
+              current.id == operation.recordingID else { return false }
+        guard current.hasAudio else { return true }
+        var metadata = current.metadata
+        metadata.audioRemovedAt = removedAt
+        metadata.updatedAt = removedAt
+        try write(metadata: metadata, to: url)
+        return true
     }
 
     private func ownedURLs(for recording: RecordingItem) -> [URL] {
@@ -991,9 +1085,23 @@ private struct MigrationJournal: Codable {
     var moves: [MigrationMove]
 }
 
+/// A pending delete. A whole-recording delete lists every owned file. An
+/// audio removal ("Delete Audio, Keep Notes") lists only the audio and
+/// waveform files and sets `audioRemovedAt` + `metadataFileName`: the
+/// metadata is flagged before any file is removed (both optional, so
+/// journals written before they existed still decode).
 private struct DeleteJournal: Codable {
     var recordingID: UUID
     var fileNames: [String]
+    var audioRemovedAt: Date?
+    var metadataFileName: String?
+
+    init(recordingID: UUID, fileNames: [String], audioRemovedAt: Date? = nil, metadataFileName: String? = nil) {
+        self.recordingID = recordingID
+        self.fileNames = fileNames
+        self.audioRemovedAt = audioRemovedAt
+        self.metadataFileName = metadataFileName
+    }
 }
 
 /// `stat` identity of a file or folder: device, inode, size, modification and

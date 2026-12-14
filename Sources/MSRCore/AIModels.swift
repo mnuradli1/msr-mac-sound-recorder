@@ -131,6 +131,8 @@ public enum TranscriptionLanguage: String, Codable, CaseIterable, Identifiable, 
 
 public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sendable {
     case newest, oldest, nameAscending, nameDescending, durationLongest, durationShortest
+    /// By size on disk (audio plus sidecars, `RecordingStorageFacts.totalBytes`).
+    case sizeLargest, sizeSmallest
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
@@ -140,6 +142,8 @@ public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sen
         case .nameDescending: "Name Z–A"
         case .durationLongest: "Longest"
         case .durationShortest: "Shortest"
+        case .sizeLargest: "Largest first"
+        case .sizeSmallest: "Smallest first"
         }
     }
 }
@@ -210,6 +214,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `.default` (`false`); settings saved before this key existed decode as
     /// `true` (an existing user upgrading never sees the first-run sheet).
     public var hasCompletedOnboarding: Bool
+    /// Audio retention rule: recordings older than this many days are
+    /// proposed for "remove audio, keep notes" (reviewed and confirmed by the
+    /// user; nothing is ever removed automatically). `nil` (default) keeps
+    /// audio forever. See `AudioRetention`.
+    public var audioRetentionDays: Int?
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -235,7 +244,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: false,
         windowWidth: 1_180,
         windowHeight: 760,
-        hasCompletedOnboarding: false
+        hasCompletedOnboarding: false,
+        audioRetentionDays: nil
     )
 
     public init(
@@ -262,7 +272,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: Bool = false,
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        audioRetentionDays: Int? = nil
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -288,6 +299,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.audioRetentionDays = audioRetentionDays
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +309,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case rememberCredentials, showMenuBarControl, globalShortcutEnabled, localAPIEnabled, windowWidth, windowHeight
         case showMenuBarTimer
         case hasCompletedOnboarding
+        case audioRetentionDays
     }
 
     public init(from decoder: Decoder) throws {
@@ -307,7 +320,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         recordingsFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .recordingsFolderBookmark)
         preferredSource = try c.decodeIfPresent(AudioSource.self, forKey: .preferredSource) ?? defaults.preferredSource
         microphoneDeviceID = try c.decodeIfPresent(String.self, forKey: .microphoneDeviceID)
-        sortOrder = try c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder) ?? defaults.sortOrder
+        // `try?`: a sort order written by a newer build falls back instead of failing all settings.
+        sortOrder = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder)) ?? defaults.sortOrder
         silenceThreshold = try c.decodeIfPresent(Double.self, forKey: .silenceThreshold) ?? defaults.silenceThreshold
         playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? defaults.theme
@@ -330,6 +344,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // user: don't show the first-run sheet after an upgrade. Fresh installs
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        // Off unless a positive number of days was saved.
+        audioRetentionDays = ((try? c.decodeIfPresent(Int.self, forKey: .audioRetentionDays)) ?? nil).flatMap { $0 > 0 ? $0 : nil }
     }
 }
 

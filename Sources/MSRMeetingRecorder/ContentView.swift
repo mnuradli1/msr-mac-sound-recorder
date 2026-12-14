@@ -16,6 +16,7 @@ struct ContentView: View {
             notices
             mainArea
             StatusBar(viewModel: viewModel)
+                .modifier(StorageModals(viewModel: viewModel, storage: viewModel.storage))
         }
         .frame(minWidth: 980, minHeight: 640)
         // The transparent 28 pt title bar (traffic lights + native window title)
@@ -130,6 +131,7 @@ struct ContentView: View {
             if let notice = viewModel.activityNotice {
                 activityBanner(notice)
             }
+            AudioRetentionNoticeBanner(viewModel: viewModel, storage: viewModel.storage)
         }
     }
 

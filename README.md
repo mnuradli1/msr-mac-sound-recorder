@@ -48,6 +48,16 @@ The overflow menu (⋯), Recording → **Copy Meeting Notes** (⌘⇧C), and the
 
 In Notes → Read, click a speaker chip ("Speaker 1") to name that speaker. Return saves, Escape cancels, and an empty name restores the original label. The name replaces the label everywhere in the transcript text and segments (so Edit mode, search and exports agree); the original label is kept in the recording metadata. ⋯ → **Reset speaker names** restores every original label. Re-transcribing a recording starts again from the provider's labels.
 
+## Storage
+
+Settings → General → Storage shows the library size, the audio share of it, the number of recordings, the free space on the recordings volume, and the recordings folder. Each sidebar row and the detail subtitle show the recording's size on disk (audio plus transcript, segments, summary, waveform and metadata files), and the sort menu has **Largest first** / **Smallest first**. Sizes come from the folder listing the library load already takes; nothing is rescanned to draw them.
+
+- **Delete Audio, Keep Notes…** (⋯ menu, the row's context menu, or the Recording menu) removes only the audio file and its waveform cache of a recording that has a transcript. A confirmation names the recording and the space freed; there is no undo after it. The row stays with a "no audio" badge, the transcript, summary, speaker names and exports keep working, and the Review tab says when the audio was removed. Playback, trimming and (re-)transcription are disabled for it; Show in Finder reveals the transcript instead. The removal is journaled like a delete, so an interrupted one is finished on the next launch, and the metadata (`audioRemovedAt`) is always written before any audio is removed.
+- **Remove audio after** (Off by default; 30, 90, 180 or 365 days) never deletes on its own. At launch and at most once a day it lists recordings older than that (counted from the end of the recording, or from the import date) that still have audio and a transcript, and are not playing, being edited, transcribed or summarized, then shows "N recordings (X GB) are older than D days. Review…". Only **Remove audio** in the review sheet removes anything, and each checked recording is checked again first.
+- Older versions (1.4B and earlier) do not list recordings whose audio was removed, and reset their settings if the sort order is Largest/Smallest first. The files stay on disk.
+
+Snapshot hooks: `MSR_UI_SNAPSHOT_RETENTION_DAYS=<n>` runs a retention pass (notice), `MSR_UI_SNAPSHOT_RETENTION_REVIEW=1` opens and captures the review sheet; `scripts/ui_snapshots.sh` builds a `-storage` copy of the fixture for these shots.
+
 ## Use the App While Recording
 
 Meetings run for hours, so the whole app stays usable during a recording session (recording or paused): select, search and sort recordings, switch tabs, read and edit transcripts and summaries, transcribe, retry or cancel, summarize, copy and export, rename, delete or import other recordings. The recording bar, the floating indicator and the menu-bar quick recorder keep showing the session.

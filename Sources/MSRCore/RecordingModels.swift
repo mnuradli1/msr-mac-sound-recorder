@@ -64,6 +64,11 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
     /// original labels recoverable. `nil` when no speaker was renamed. Added
     /// without a `schemaVersion` bump.
     public var speakerNames: [String: String]?
+    /// When the audio file was removed by "Delete Audio, Keep Notes"
+    /// (`RecordingLibrary.deleteAudioKeepingNotes`); `nil` while the recording
+    /// has its audio. `audioFileName` is kept so the item's identity and file
+    /// names stay stable. Added without a `schemaVersion` bump.
+    public var audioRemovedAt: Date?
 
     public init(
         schema: String = RecordingMetadata.currentSchema,
@@ -84,7 +89,8 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         importedAt: Date? = nil,
         confidenceReport: RecordingConfidenceReport? = nil,
         titleSource: RecordingTitleSource? = nil,
-        speakerNames: [String: String]? = nil
+        speakerNames: [String: String]? = nil,
+        audioRemovedAt: Date? = nil
     ) {
         self.schema = schema
         self.schemaVersion = schemaVersion
@@ -105,6 +111,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         self.confidenceReport = confidenceReport
         self.titleSource = titleSource
         self.speakerNames = speakerNames
+        self.audioRemovedAt = audioRemovedAt
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -113,6 +120,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         case recoveredAt, recoveryNote, segmentCount, importedAt, confidenceReport
         case titleSource
         case speakerNames
+        case audioRemovedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +144,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         confidenceReport = try container.decodeIfPresent(RecordingConfidenceReport.self, forKey: .confidenceReport)
         titleSource = try? container.decodeIfPresent(RecordingTitleSource.self, forKey: .titleSource)
         speakerNames = (try? container.decodeIfPresent([String: String].self, forKey: .speakerNames)) ?? nil
+        audioRemovedAt = (try? container.decodeIfPresent(Date.self, forKey: .audioRemovedAt)) ?? nil
     }
 
     /// `titleSource` when recorded; otherwise inferred from the name itself:
@@ -159,6 +168,10 @@ public struct RecordingItem: Equatable, Identifiable, Sendable {
     public var durationSeconds: TimeInterval { metadata.durationSeconds }
     public var isRecovered: Bool { metadata.recoveredAt != nil }
     public var isImported: Bool { metadata.importedAt != nil }
+    /// `false` once the audio was removed with "Delete Audio, Keep Notes"
+    /// (`metadata.audioRemovedAt`); the transcript, summary and metadata stay.
+    /// Playback, the waveform, trimming and transcription need the audio.
+    public var hasAudio: Bool { metadata.audioRemovedAt == nil }
     /// See `RecordingMetadata.effectiveTitleSource`.
     public var effectiveTitleSource: RecordingTitleSource { metadata.effectiveTitleSource }
     /// Original speaker label → display name (empty when none were renamed).

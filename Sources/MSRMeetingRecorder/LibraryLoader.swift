@@ -64,14 +64,21 @@ actor LibraryLoader {
     nonisolated static func rowFacts(for recording: RecordingItem, listing: LibraryFolderSnapshot?) -> RecordingRowFacts {
         let hasTranscript: Bool
         let hasSummary: Bool
+        let storage: RecordingStorageFacts
         if let listing, recording.transcriptURL.deletingLastPathComponent().path == recording.folderURL.path {
             hasTranscript = listing.contains(recording.transcriptURL.lastPathComponent)
             hasSummary = listing.contains(recording.summaryURL.lastPathComponent)
+            // Sizes come from the same listing: no extra `stat` per file.
+            storage = RecordingStorageFacts.make(for: recording) { listing.entries[$0]?.size }
         } else {
             hasTranscript = FileManager.default.fileExists(atPath: recording.transcriptURL.path)
             hasSummary = FileManager.default.fileExists(atPath: recording.summaryURL.path)
+            let folder = recording.folderURL
+            storage = RecordingStorageFacts.make(for: recording) { name in
+                FileStamp(path: folder.appendingPathComponent(name).path)?.size
+            }
         }
-        return RecordingRowFacts(recording: recording, hasTranscript: hasTranscript, hasSummary: hasSummary)
+        return RecordingRowFacts(recording: recording, hasTranscript: hasTranscript, hasSummary: hasSummary, storage: storage)
     }
 
     private nonisolated static func hasPendingJournal(_ snapshot: LibraryFolderSnapshot) -> Bool {

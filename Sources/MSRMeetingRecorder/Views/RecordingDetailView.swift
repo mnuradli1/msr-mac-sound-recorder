@@ -17,7 +17,7 @@ struct RecordingDetailView: View {
                 .padding(.horizontal, Theme.gutter)
                 .padding(.top, 16)
 
-            if !viewModel.selectedRecordingConfidenceIssues.isEmpty {
+            if recording.hasAudio, !viewModel.selectedRecordingConfidenceIssues.isEmpty {
                 ConfidencePanel(issues: viewModel.selectedRecordingConfidenceIssues, tone: viewModel.confidenceTone)
                     .padding(.horizontal, Theme.gutter)
                     .padding(.top, 12)
@@ -207,8 +207,8 @@ struct NextStepActions: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!viewModel.canRunPrimaryAction)
-            .help(LocalizedStringKey(viewModel.primaryActionTitle))
+            .disabled(!viewModel.canRunPrimaryButton)
+            .help(primaryHelp)
             .accessibilityIdentifier("msr.detail.primaryAction")
 
             Menu {
@@ -224,6 +224,14 @@ struct NextStepActions: View {
             .help("More actions")
             .accessibilityIdentifier("msr.detail.moreActions")
         }
+    }
+
+    /// Says why Transcribe is unavailable for a recording without audio.
+    private var primaryHelp: Text {
+        if viewModel.primaryAction == .transcribe, let reason = viewModel.transcribeUnavailableReason {
+            return Text(verbatim: reason)
+        }
+        return Text(LocalizedStringKey(viewModel.primaryActionTitle))
     }
 
     @ViewBuilder
@@ -244,12 +252,12 @@ struct NextStepActions: View {
                     .disabled(!viewModel.hasTranscript || !viewModel.canRunPrimaryAction)
             }
             Button("Re-transcribe", systemImage: "arrow.triangle.2.circlepath") { Task { await viewModel.retranscribeSelected() } }
-                .disabled(!viewModel.hasTranscript || !viewModel.canRunPrimaryAction)
+                .disabled(!viewModel.hasTranscript || !viewModel.canTranscribeSelection)
             Button("Transcribe range", systemImage: "timeline.selection") {
                 viewModel.selectedDetailTab = .review
                 viewModel.transcribeSelectedRange()
             }
-            .disabled(!viewModel.canRunPrimaryAction)
+            .disabled(!viewModel.canTranscribeSelection)
             Button("Reset speaker names", systemImage: "person.2.badge.gearshape") { viewModel.resetSpeakerNames() }
                 .disabled(!viewModel.selectedRecordingHasSpeakerNames || !viewModel.canRenameSpeakers)
         }
@@ -270,6 +278,8 @@ struct NextStepActions: View {
             Button("Show in Finder", systemImage: "folder") { viewModel.showInFinder() }
         }
         Section {
+            Button("Delete Audio, Keep Notes…", systemImage: "speaker.slash") { viewModel.requestDeleteAudio() }
+                .disabled(!viewModel.canDeleteAudioOfSelection)
             Button("Delete…", systemImage: "trash", role: .destructive, action: onRequestDelete)
                 .disabled(!viewModel.canMutateRecordingLibrary)
         }
