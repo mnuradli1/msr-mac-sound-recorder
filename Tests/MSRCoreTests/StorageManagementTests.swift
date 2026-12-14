@@ -311,6 +311,34 @@ struct StorageManagementTests {
         #expect(metadata.audioRemovedAt == nil)
         #expect(RecordingItem(metadata: metadata, folderURL: URL(fileURLWithPath: "/tmp")).hasAudio)
     }
+
+    /// 1.5 recording qualities (#12) against the 1.4B upload compression
+    /// decision: Voice (64 kbps mono) is sent as recorded, Standard is
+    /// transcoded; an audio-removed + quality metadata round-trip keeps both fields.
+    @Test func recordingQualitiesMeetTheUploadCompressionDecision() throws {
+        let policy = UploadCompressionPolicy.default
+        let duration: TimeInterval = 600
+        func bytes(_ quality: RecordingQuality) -> Int64 {
+            Int64(Double(quality.nominalBitRate) * duration / 8)
+        }
+        #expect(policy.shouldCompress(pathExtension: "m4a", fileBytes: bytes(.standard), durationSeconds: duration, compressionEnabled: true))
+        #expect(!policy.shouldCompress(pathExtension: "m4a", fileBytes: bytes(.voice), durationSeconds: duration, compressionEnabled: true))
+
+        var metadata = RecordingMetadata(
+            id: UUID(), storageKey: "recording-x", displayName: "Q", source: .micAndSystem, audioFileName: "recording-x.m4a",
+            startedAt: Date(timeIntervalSince1970: 0), endedAt: Date(timeIntervalSince1970: 10), durationSeconds: 10,
+            createdAt: Date(timeIntervalSince1970: 10), updatedAt: Date(timeIntervalSince1970: 10),
+            excludedApplications: ["Music"]
+        )
+        metadata.audioRemovedAt = Date(timeIntervalSince1970: 100)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(RecordingMetadata.self, from: try encoder.encode(metadata))
+        #expect(decoded.audioRemovedAt == Date(timeIntervalSince1970: 100))
+        #expect(decoded.excludedApplications == ["Music"])
+    }
 }
 
 private final class StorageTempFolder: @unchecked Sendable {

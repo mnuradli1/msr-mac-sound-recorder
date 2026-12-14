@@ -64,7 +64,7 @@ enum DiagnosticsBundle {
         "compressUploads", "autoTitle", "autoTranscribe", "autoSummarize", "summaryProvider",
         "transcriptionLanguage", "rememberCredentials", "showMenuBarControl", "showMenuBarTimer",
         "globalShortcutEnabled", "localAPIEnabled", "windowWidth", "windowHeight",
-        "hasCompletedOnboarding", "automaticUpdateCheck", "audioRetentionDays"
+        "hasCompletedOnboarding", "automaticUpdateCheck", "audioRetentionDays", "recordingQuality"
     ]
 
     /// Builds the archive and writes it atomically to `destination`.
@@ -137,6 +137,8 @@ enum DiagnosticsBundle {
                 settings["recordingsFolderPath"] = scrub(path)
             }
             settings["microphoneSelected"] = (all["microphoneDeviceID"] as? String).map { !$0.isEmpty } ?? false
+            // How many apps are excluded from system audio, not which.
+            settings["excludedSystemAudioAppCount"] = (all["excludedSystemAudioBundleIDs"] as? [Any])?.count ?? 0
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
         return [

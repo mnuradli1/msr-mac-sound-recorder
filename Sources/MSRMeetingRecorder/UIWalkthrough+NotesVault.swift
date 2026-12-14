@@ -44,8 +44,11 @@ enum NotesFolderWalkthroughStep {
         try check(viewModel.selectedRecording?.id == recording.id, "could not select '\(recording.displayName)'")
         let originalSummary = viewModel.summaryText
         try check(!originalSummary.isEmpty, "summary of '\(recording.displayName)' did not load")
+        let originalSummaryOnDisk = try String(contentsOf: recording.summaryURL, encoding: .utf8)
         restoreSummary = {
+            // A user edit: only dirty-tracked text is written.
             viewModel.summaryText = originalSummary
+            viewModel.userEditedSummary()
             viewModel.flushSummaryEdits()
         }
 
@@ -92,6 +95,11 @@ enum NotesFolderWalkthroughStep {
         try check(viewModel.statusMessage.hasPrefix("Saved notes for"), "status after Save All: '\(viewModel.statusMessage)'")
         try check((try? String(contentsOf: noteURL, encoding: .utf8)) == external, "Save All overwrote the externally edited note")
 
+        // The fixture summary is restored through the user-edit path, byte for byte.
+        restoreSummary?()
+        restoreSummary = nil
+        try check((try? String(contentsOf: recording.summaryURL, encoding: .utf8)) == originalSummaryOnDisk,
+                  "the fixture summary on disk was not restored")
         return "Save Notes to Folder → \(noteURL.lastPathComponent) (front matter + transcript); summary edit → note updated; "
             + "external edit kept, update in '\(copyURL.lastPathComponent)'; Save All (\(eligible)) → '\(viewModel.statusMessage)'"
     }
@@ -99,8 +107,9 @@ enum NotesFolderWalkthroughStep {
     /// Types `text` into the summary the way the editor does (autosave), then
     /// waits for the summary file and the debounced note write.
     private static func editSummary(_ viewModel: AppViewModel, recording: RecordingItem, to text: String) async throws {
+        // The editor binding's path: dirty-tracked, then autosaved.
         viewModel.summaryText = text
-        viewModel.scheduleSummaryAutosave()
+        viewModel.userEditedSummary()
         let saved = await waitUntil(timeout: 5) {
             ((try? String(contentsOf: recording.summaryURL, encoding: .utf8)) ?? "") == text
         }

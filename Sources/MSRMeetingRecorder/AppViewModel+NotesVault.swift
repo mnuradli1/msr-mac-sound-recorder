@@ -13,6 +13,31 @@ extension AppViewModel {
         notesSync.noteChanged(recording, settings: settings)
     }
 
+    // MARK: Quit
+
+    /// Quit, step 1 (synchronous): saves unsaved editor text and fires every
+    /// debounced note write now. Returns whether note writes are still
+    /// pending (then `finishNotesBeforeQuit()` waits for them).
+    func prepareNotesForQuit() -> Bool {
+        flushPendingEdits()
+        notesSync.flushPending()
+        return !notesSync.isIdle
+    }
+
+    /// Quit, step 2: waits for the note writes, at most `timeout` (a slow or
+    /// unreachable folder never holds the quit longer). Returns whether
+    /// everything was written.
+    @discardableResult
+    func finishNotesBeforeQuit(timeout: Duration = .seconds(2)) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while !notesSync.isIdle {
+            if clock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return true
+    }
+
     // MARK: Folder
 
     var notesFolderURL: URL? { notesSync.folderURL }

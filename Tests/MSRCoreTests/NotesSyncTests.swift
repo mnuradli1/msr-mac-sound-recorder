@@ -260,6 +260,21 @@ struct NotesSyncControllerTests {
         #expect(fixture.controller.record(for: recording.id)?.contentHash == MeetingNotesDocument.sha256(fixture.note("Weekly Sync.md")!))
     }
 
+    /// Quit (`prepareNotesForQuit`): a change still in its debounce is written
+    /// at once by `flushPending()` instead of being lost.
+    @Test func flushPendingWritesADebouncedChangeAtOnce() async throws {
+        let fixture = try Fixture(debounce: .seconds(60))
+        var recording = try fixture.makeRecording("Quit Soon")
+        recording = try fixture.library.writeTranscript("Sarah:\nBye.", for: recording)
+        recording = try fixture.library.writeSummary("## Decisions\n- Ship it", for: recording)
+        fixture.controller.noteChanged(recording, settings: fixture.settings)
+        #expect(!fixture.controller.isIdle)
+        #expect(fixture.vaultFiles().isEmpty)
+        fixture.controller.flushPending()
+        await fixture.controller.waitUntilIdle()
+        #expect(fixture.note("Quit Soon.md")?.contains("Ship it") == true)
+    }
+
     @Test func transcriptReadyWritesWithoutSummary() async throws {
         let fixture = try Fixture(trigger: .transcriptReady)
         var recording = try fixture.makeRecording("Standup")

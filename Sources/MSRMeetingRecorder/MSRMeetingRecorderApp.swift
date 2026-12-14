@@ -298,10 +298,16 @@ extension MSRApplicationDelegate {
         if viewModel.transcriptionUploadInFlight, !Self.isAutomatedRun, !Self.confirmQuitDuringTranscription(viewModel) {
             return .terminateCancel
         }
-        guard viewModel.needsFinalizeBeforeQuit else { return .terminateNow }
+        // Unsaved editor text and debounced note-folder writes (#13) are
+        // written now; the quit waits for them at most ~2 s.
+        let notesPending = viewModel.prepareNotesForQuit()
+        guard viewModel.needsFinalizeBeforeQuit || notesPending else { return .terminateNow }
         isFinalizingBeforeQuit = true
         Task { @MainActor in
             await viewModel.finalizeBeforeQuit()
+            // Finalizing may have changed notes again (a saved recording).
+            _ = viewModel.prepareNotesForQuit()
+            await viewModel.finishNotesBeforeQuit()
             self.isFinalizingBeforeQuit = false
             NSApp.reply(toApplicationShouldTerminate: true)
         }
