@@ -171,6 +171,11 @@ struct TitleBadge: View {
                 StatusChip(title: "Imported", tone: .neutral, systemImage: "square.and.arrow.down", compact: true)
                     .accessibilityIdentifier("msr.detail.chip.imported")
             }
+            if let excluded = recording.metadata.excludedApplications, !excluded.isEmpty {
+                StatusChip(title: "Apps excluded", tone: .neutral, systemImage: "speaker.slash", compact: true)
+                    .help(Text("System audio excluded: \(excluded.joined(separator: ", "))"))
+                    .accessibilityIdentifier("msr.detail.chip.excludedApps")
+            }
             if recording.effectiveTitleSource == .generated {
                 StatusChip(title: "Auto-titled", tone: .info, systemImage: "wand.and.stars", compact: true)
                     .help("This title was generated from the transcript. Rename the recording to keep your own title.")

@@ -223,6 +223,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// user; nothing is ever removed automatically). `nil` (default) keeps
     /// audio forever. See `AudioRetention`.
     public var audioRetentionDays: Int?
+    /// Bundle identifiers excluded from system-audio capture (1.5, #10). Resolved
+    /// against the running apps at each segment start. Defaults to empty.
+    public var excludedSystemAudioBundleIDs: [String]
+    /// Encoding of finished recordings (1.5, #12). Defaults to `.standard` (unchanged behavior).
+    public var recordingQuality: RecordingQuality
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -250,7 +255,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         windowHeight: 760,
         hasCompletedOnboarding: false,
         automaticUpdateCheck: false,
-        audioRetentionDays: nil
+        audioRetentionDays: nil,
+        excludedSystemAudioBundleIDs: [],
+        recordingQuality: .standard
     )
 
     public init(
@@ -279,7 +286,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         windowHeight: Double = 760,
         hasCompletedOnboarding: Bool = false,
         automaticUpdateCheck: Bool = false,
-        audioRetentionDays: Int? = nil
+        audioRetentionDays: Int? = nil,
+        excludedSystemAudioBundleIDs: [String] = [],
+        recordingQuality: RecordingQuality = .standard
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -307,6 +316,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.automaticUpdateCheck = automaticUpdateCheck
         self.audioRetentionDays = audioRetentionDays
+        self.excludedSystemAudioBundleIDs = excludedSystemAudioBundleIDs
+        self.recordingQuality = recordingQuality
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -318,6 +329,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case hasCompletedOnboarding
         case automaticUpdateCheck
         case audioRetentionDays
+        case excludedSystemAudioBundleIDs
+        case recordingQuality
     }
 
     public init(from decoder: Decoder) throws {
@@ -355,6 +368,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         automaticUpdateCheck = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateCheck) ?? defaults.automaticUpdateCheck
         // Off unless a positive number of days was saved.
         audioRetentionDays = ((try? c.decodeIfPresent(Int.self, forKey: .audioRetentionDays)) ?? nil).flatMap { $0 > 0 ? $0 : nil }
+        excludedSystemAudioBundleIDs = (try? c.decodeIfPresent([String].self, forKey: .excludedSystemAudioBundleIDs)) ?? defaults.excludedSystemAudioBundleIDs
+        // `try?`: a quality written by a newer build falls back to `.standard`.
+        recordingQuality = (try? c.decodeIfPresent(RecordingQuality.self, forKey: .recordingQuality)) ?? defaults.recordingQuality
     }
 }
 

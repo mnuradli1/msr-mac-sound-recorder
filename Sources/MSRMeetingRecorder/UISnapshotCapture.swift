@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MSRCore
 
 /// Developer hook for visual verification without screen-recording permission.
 ///
@@ -93,6 +94,9 @@ enum UISnapshotCapture {
         // The first-run sheet would cover every other snapshot; only an
         // onboarding snapshot shows it (as on a first launch).
         viewModel.settings.hasCompletedOnboarding = !requestsOnboarding
+        // 1.5 capture options: `MSR_UI_SNAPSHOT_EXCLUDED_APPS` (comma-separated bundle ids), `MSR_UI_SNAPSHOT_RECORDING_QUALITY`.
+        if let ids = environment["MSR_UI_SNAPSHOT_EXCLUDED_APPS"] { viewModel.settings.excludedSystemAudioBundleIDs = ids.split(separator: ",").map(String.init) }
+        if let quality = environment["MSR_UI_SNAPSHOT_RECORDING_QUALITY"].flatMap({ MSRCore.RecordingQuality(rawValue: $0) }) { viewModel.settings.recordingQuality = quality }
         // A key exported in the environment is real and already wins over the
         // Keychain, so only providers without one get a placeholder.
         if environment["ELEVENLABS_API_KEY"]?.isEmpty != false {

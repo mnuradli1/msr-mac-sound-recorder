@@ -57,6 +57,8 @@ SHOTS=(
   "light-search|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_SEARCH=review MSR_UI_SNAPSHOT_SELECT=0 MSR_UI_SNAPSHOT_TAB=review"
   "light-settings|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=general"
   "dark-settings|fixture|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=general"
+  "light-settings-capture|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=general MSR_UI_SNAPSHOT_RECORDING_QUALITY=voice MSR_UI_SNAPSHOT_EXCLUDED_APPS=com.apple.finder,com.apple.Music,com.example.not-installed"
+  "dark-settings-capture|fixture|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=general MSR_UI_SNAPSHOT_RECORDING_QUALITY=voice MSR_UI_SNAPSHOT_EXCLUDED_APPS=com.apple.finder,com.apple.Music,com.example.not-installed"
   "light-settings-transcription|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription"
   "dark-settings-transcription|fixture|MSR_UI_SNAPSHOT_APPEARANCE=dark MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription"
   "light-settings-transcription-keys|fixture|MSR_UI_SNAPSHOT_APPEARANCE=light MSR_UI_SNAPSHOT_WINDOW=settings MSR_UI_SNAPSHOT_SETTINGS_TAB=transcription MSR_UI_SNAPSHOT_SETTINGS_SCROLL=bottom"

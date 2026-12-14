@@ -134,9 +134,12 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("System audio") {
-                    Text("All Mac system audio via ScreenCaptureKit")
+                    Text(LocalizedStringKey(viewModel.settings.excludedSystemAudioBundleIDs.isEmpty
+                        ? "All Mac system audio via ScreenCaptureKit"
+                        : "Mac system audio except excluded apps"))
                         .foregroundStyle(.secondary)
                 }
+                CaptureOptionsSettingsRows(viewModel: viewModel, captureOptions: viewModel.captureOptions)
                 LabeledContent("Silence threshold") {
                     HStack {
                         Slider(value: $viewModel.settings.silenceThreshold, in: 0.001...0.05)

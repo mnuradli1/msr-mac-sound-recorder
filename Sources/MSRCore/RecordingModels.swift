@@ -69,6 +69,9 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
     /// has its audio. `audioFileName` is kept so the item's identity and file
     /// names stay stable. Added without a `schemaVersion` bump.
     public var audioRemovedAt: Date?
+    /// Names of the apps excluded from system audio while this was recorded
+    /// (1.5). `nil` when nothing was excluded. Added without a `schemaVersion` bump.
+    public var excludedApplications: [String]?
 
     public init(
         schema: String = RecordingMetadata.currentSchema,
@@ -90,7 +93,8 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         confidenceReport: RecordingConfidenceReport? = nil,
         titleSource: RecordingTitleSource? = nil,
         speakerNames: [String: String]? = nil,
-        audioRemovedAt: Date? = nil
+        audioRemovedAt: Date? = nil,
+        excludedApplications: [String]? = nil
     ) {
         self.schema = schema
         self.schemaVersion = schemaVersion
@@ -112,6 +116,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         self.titleSource = titleSource
         self.speakerNames = speakerNames
         self.audioRemovedAt = audioRemovedAt
+        self.excludedApplications = excludedApplications
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -121,6 +126,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         case titleSource
         case speakerNames
         case audioRemovedAt
+        case excludedApplications
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,6 +151,7 @@ public struct RecordingMetadata: Codable, Equatable, Sendable {
         titleSource = try? container.decodeIfPresent(RecordingTitleSource.self, forKey: .titleSource)
         speakerNames = (try? container.decodeIfPresent([String: String].self, forKey: .speakerNames)) ?? nil
         audioRemovedAt = (try? container.decodeIfPresent(Date.self, forKey: .audioRemovedAt)) ?? nil
+        excludedApplications = (try? container.decodeIfPresent([String].self, forKey: .excludedApplications)) ?? nil
     }
 
     /// `titleSource` when recorded; otherwise inferred from the name itself:

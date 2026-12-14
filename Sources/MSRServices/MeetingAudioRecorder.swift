@@ -15,6 +15,11 @@ public protocol AudioRecording: AnyObject, Sendable {
     func start(source: AudioSource, outputURL: URL) async throws
     func stop() async throws
     func setMicrophoneDeviceUID(_ uid: String?)
+    /// Bundle identifiers to exclude from system audio, resolved against the
+    /// running apps at each `start` (1.5). Applies from the next `start`.
+    func setExcludedApplicationBundleIDs(_ bundleIDs: [String])
+    /// Encoding of the M4A produced at `stop` (1.5). Applies from the next `start`.
+    func setRecordingQuality(_ quality: RecordingQuality)
 }
 
 public struct RecordingCaptureArtifacts: Equatable, Sendable {
@@ -37,6 +42,10 @@ public extension AudioRecording {
         set {}
     }
     func setMicrophoneDeviceUID(_ uid: String?) {}
+    /// Default for conformers (e.g. test fakes and the replay recorder) that ignore exclusions.
+    func setExcludedApplicationBundleIDs(_ bundleIDs: [String]) {}
+    /// Default for conformers that do not encode audio themselves.
+    func setRecordingQuality(_ quality: RecordingQuality) {}
 }
 
 public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
@@ -44,6 +53,8 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
     private var screenRecorder: ScreenCaptureAudioRecorder?
     private var combinedRecorder: CombinedAudioRecorder?
     private var microphoneDeviceUID: String?
+    private var excludedApplicationBundleIDs: [String] = []
+    private var recordingQuality: RecordingQuality = .standard
 
     private let failureLock = NSLock()
     private var captureFailureHandler: (@Sendable (Error) -> Void)?
@@ -70,6 +81,14 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
         microphoneDeviceUID = uid
     }
 
+    public func setExcludedApplicationBundleIDs(_ bundleIDs: [String]) {
+        excludedApplicationBundleIDs = bundleIDs
+    }
+
+    public func setRecordingQuality(_ quality: RecordingQuality) {
+        recordingQuality = quality
+    }
+
     public func start(source: AudioSource, outputURL: URL) async throws {
         guard !isRecording else {
             throw RecordingError.alreadyRecording
@@ -88,6 +107,7 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
             let recorder = MicrophoneAudioRecorder(
                 channel: .microphone,
                 deviceUID: microphoneDeviceUID,
+                quality: recordingQuality,
                 onLevelUpdate: onLevelUpdate,
                 onSourceLevelUpdate: onSourceLevelUpdate,
                 onCaptureFailure: forwardFailure
@@ -96,6 +116,8 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
             microphoneRecorder = recorder
         case .systemOnly:
             let recorder = ScreenCaptureAudioRecorder(
+                excludedApplicationBundleIDs: excludedApplicationBundleIDs,
+                quality: recordingQuality,
                 onLevelUpdate: onLevelUpdate,
                 onSourceLevelUpdate: onSourceLevelUpdate,
                 onCaptureFailure: forwardFailure
@@ -105,6 +127,8 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
         case .separateMicAndSystemMixdown:
             let recorder = CombinedAudioRecorder(
                 microphoneDeviceUID: microphoneDeviceUID,
+                excludedApplicationBundleIDs: excludedApplicationBundleIDs,
+                quality: recordingQuality,
                 onLevelUpdate: onLevelUpdate,
                 onSourceLevelUpdate: onSourceLevelUpdate,
                 onCaptureFailure: forwardFailure
@@ -178,6 +202,7 @@ private final class MicrophoneAudioRecorder: NSObject, AVAudioRecorderDelegate, 
     private var meterTimer: DispatchSourceTimer?
     private let channel: AudioSignalChannel
     private let deviceUID: String?
+    private let quality: RecordingQuality
     private let onLevelUpdate: (@Sendable (Float) -> Void)?
     private let onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)?
     private let onCaptureFailure: (@Sendable (Error) -> Void)?
@@ -190,12 +215,14 @@ private final class MicrophoneAudioRecorder: NSObject, AVAudioRecorderDelegate, 
     init(
         channel: AudioSignalChannel,
         deviceUID: String? = nil,
+        quality: RecordingQuality = .standard,
         onLevelUpdate: (@Sendable (Float) -> Void)? = nil,
         onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)? = nil,
         onCaptureFailure: (@Sendable (Error) -> Void)? = nil
     ) {
         self.channel = channel
         self.deviceUID = deviceUID
+        self.quality = quality
         self.onLevelUpdate = onLevelUpdate
         self.onSourceLevelUpdate = onSourceLevelUpdate
         self.onCaptureFailure = onCaptureFailure
@@ -245,7 +272,7 @@ private final class MicrophoneAudioRecorder: NSObject, AVAudioRecorderDelegate, 
     /// Exports the retained PCM to the M4A output. Call after `stop()`.
     func publish() async throws {
         guard let outputURL, let rawURL, outputURL != rawURL else { return }
-        try await AudioTrackMixer.mixToSingleM4A(inputs: [rawURL], outputURL: outputURL)
+        try await AudioTrackMixer.mixToSingleM4A(inputs: [rawURL], outputURL: outputURL, quality: quality)
     }
 
     func stop() {
@@ -322,6 +349,7 @@ private final class MicrophoneAudioRecorder: NSObject, AVAudioRecorderDelegate, 
 private final class CombinedAudioRecorder {
     private let microphoneRecorder: MicrophoneAudioRecorder
     private let systemRecorder: ScreenCaptureAudioRecorder
+    private let quality: RecordingQuality
     private var outputURL: URL?
     private var microphoneURL: URL?
     private var systemURL: URL?
@@ -339,10 +367,13 @@ private final class CombinedAudioRecorder {
 
     init(
         microphoneDeviceUID: String? = nil,
+        excludedApplicationBundleIDs: [String] = [],
+        quality: RecordingQuality = .standard,
         onLevelUpdate: (@Sendable (Float) -> Void)? = nil,
         onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)? = nil,
         onCaptureFailure: (@Sendable (Error) -> Void)? = nil
     ) {
+        self.quality = quality
         microphoneRecorder = MicrophoneAudioRecorder(
             channel: .microphone,
             deviceUID: microphoneDeviceUID,
@@ -350,7 +381,9 @@ private final class CombinedAudioRecorder {
             onSourceLevelUpdate: onSourceLevelUpdate,
             onCaptureFailure: onCaptureFailure
         )
+        // The system side writes PCM only (its output is the `.caf`); the mix below encodes.
         systemRecorder = ScreenCaptureAudioRecorder(
+            excludedApplicationBundleIDs: excludedApplicationBundleIDs,
             onLevelUpdate: onLevelUpdate,
             onSourceLevelUpdate: onSourceLevelUpdate,
             onCaptureFailure: onCaptureFailure
@@ -391,7 +424,8 @@ private final class CombinedAudioRecorder {
                 TimedAudioInput(url: systemURL, offset: max(0, (systemStartedAt ?? origin).timeIntervalSince(origin))),
                 TimedAudioInput(url: microphoneURL, offset: max(0, (microphoneStartedAt ?? origin).timeIntervalSince(origin)))
             ],
-            outputURL: outputURL
+            outputURL: outputURL,
+            quality: quality
         )
         // Raw tracks remain until the session publication/checkpoint succeeds.
     }
@@ -432,6 +466,8 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
     private let onLevelUpdate: (@Sendable (Float) -> Void)?
     private let onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)?
     private let onCaptureFailure: (@Sendable (Error) -> Void)?
+    private let excludedApplicationBundleIDs: [String]
+    private let quality: RecordingQuality
     private var stream: SCStream?
     private var outputURL: URL?
     // Sink state below is only read or written on `queue` (the sample-handler queue),
@@ -453,10 +489,14 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     init(
+        excludedApplicationBundleIDs: [String] = [],
+        quality: RecordingQuality = .standard,
         onLevelUpdate: (@Sendable (Float) -> Void)? = nil,
         onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)? = nil,
         onCaptureFailure: (@Sendable (Error) -> Void)? = nil
     ) {
+        self.excludedApplicationBundleIDs = excludedApplicationBundleIDs
+        self.quality = quality
         self.onLevelUpdate = onLevelUpdate
         self.onSourceLevelUpdate = onSourceLevelUpdate
         self.onCaptureFailure = onCaptureFailure
@@ -464,9 +504,12 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
 
     func start(source _: AudioSource, outputURL: URL) async throws {
         self.outputURL = outputURL
+        let excluded = Set(excludedApplicationBundleIDs)
         let content: SCShareableContent
         do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            // With exclusions, list apps without on-screen windows too (a minimized
+            // player still plays audio); without, the 1.0 query is unchanged.
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: excluded.isEmpty)
         } catch {
             throw RecordingError.screenCapturePermissionDenied
         }
@@ -474,7 +517,17 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
             throw RecordingError.noDisplayAvailable
         }
 
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        // Exclusions are resolved now, per segment: an app that is not running yet is not excluded.
+        let running = content.applications.map { (bundleID: $0.bundleIdentifier, name: $0.applicationName) }
+        let filter: SCContentFilter
+        switch SystemAudioExclusion.filterPlan(running: running, excluded: excluded) {
+        case .allSystemAudio:
+            filter = SCContentFilter(display: display, excludingWindows: [])
+        case let .excluding(bundleIDs):
+            let matched = Set(bundleIDs)
+            let applications = content.applications.filter { matched.contains($0.bundleIdentifier) }
+            filter = SCContentFilter(display: display, excludingApplications: applications, exceptingWindows: [])
+        }
         let configuration = SCStreamConfiguration()
         configuration.width = 2
         configuration.height = 2
@@ -538,7 +591,7 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
         if let rawURL = detached.rawURL, let outputURL,
            FileManager.default.fileExists(atPath: rawURL.path) {
             if outputURL != rawURL {
-                try await AudioTrackMixer.mixToSingleM4A(inputs: [rawURL], outputURL: outputURL)
+                try await AudioTrackMixer.mixToSingleM4A(inputs: [rawURL], outputURL: outputURL, quality: quality)
             }
             // An already-stopped SCStream is benign once the PCM was closed successfully.
             stopError = nil

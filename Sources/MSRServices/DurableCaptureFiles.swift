@@ -18,7 +18,8 @@ public enum DurableCaptureFiles {
     }
 
     @discardableResult
-    public static func restoreSegmentIfNeeded(output: URL, source: AudioSource) async throws -> Bool {
+    /// Rebuilds `output` from its retained PCM with the session's `quality`.
+    public static func restoreSegmentIfNeeded(output: URL, source: AudioSource, quality: RecordingQuality = .standard) async throws -> Bool {
         let raw = rawURLs(for: output, source: source).filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !raw.isEmpty else { return false }
         var readable: [URL] = []
@@ -26,7 +27,7 @@ public enum DurableCaptureFiles {
         guard !readable.isEmpty else { return false }
         // Export can be interrupted too; reconstruct from retained PCM rather than
         // mistaking the mere existence of an incomplete M4A for a saved segment.
-        try await AudioTrackMixer.mixToSingleM4A(inputs: readable, outputURL: output)
+        try await AudioTrackMixer.mixToSingleM4A(inputs: readable, outputURL: output, quality: quality)
         return readable.count < rawURLs(for: output, source: source).count
     }
 

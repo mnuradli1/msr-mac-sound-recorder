@@ -35,6 +35,14 @@ public protocol RecordingLibraryServing: Sendable {
         recoveredAt: Date?, recoveryNote: String?, segmentCount: Int?,
         confidenceReport: RecordingConfidenceReport?, recordingID: UUID?
     ) throws -> RecordingItem
+    /// `finishRecording` that also records the apps excluded from system audio (1.5).
+    func finishRecording(
+        temporaryAudioURL: URL, requestedName: String, source: AudioSource,
+        startedAt: Date, endedAt: Date, durationSecondsOverride: TimeInterval?,
+        recoveredAt: Date?, recoveryNote: String?, segmentCount: Int?,
+        confidenceReport: RecordingConfidenceReport?, recordingID: UUID?,
+        excludedApplications: [String]?
+    ) throws -> RecordingItem
     func importRecording(
         sourceURL: URL, requestedName: String, source: AudioSource,
         startedAt: Date, durationSeconds: TimeInterval, importedAt: Date,
@@ -136,6 +144,24 @@ public extension RecordingLibraryServing {
     @discardableResult
     func deleteAudioKeepingNotes(_ recording: RecordingItem) throws -> RecordingItem {
         throw RecordingLibraryError.invalidMetadata("This library cannot remove audio.")
+    }
+
+    // Each conformer implements one of the two `finishRecording` forms; the
+    // other forwards to it. (`RecordingLibrary` implements the full one; older
+    // conformers such as test doubles implement the one without exclusions.)
+    func finishRecording(
+        temporaryAudioURL: URL, requestedName: String, source: AudioSource,
+        startedAt: Date, endedAt: Date, durationSecondsOverride: TimeInterval?,
+        recoveredAt: Date?, recoveryNote: String?, segmentCount: Int?,
+        confidenceReport: RecordingConfidenceReport?, recordingID: UUID?,
+        excludedApplications: [String]?
+    ) throws -> RecordingItem {
+        try finishRecording(
+            temporaryAudioURL: temporaryAudioURL, requestedName: requestedName, source: source,
+            startedAt: startedAt, endedAt: endedAt, durationSecondsOverride: durationSecondsOverride,
+            recoveredAt: recoveredAt, recoveryNote: recoveryNote, segmentCount: segmentCount,
+            confidenceReport: confidenceReport, recordingID: recordingID
+        )
     }
 
     func loadWaveformCache(for recording: RecordingItem, bucketCount: Int) -> [Float]? {
@@ -309,6 +335,20 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
     /// by the app, so auto-title may later replace the name.
     @discardableResult
     public func finishRecording(
+        temporaryAudioURL: URL, requestedName: String, source: AudioSource,
+        startedAt: Date, endedAt: Date, durationSecondsOverride: TimeInterval?,
+        recoveredAt: Date?, recoveryNote: String?, segmentCount: Int?,
+        confidenceReport: RecordingConfidenceReport?, recordingID: UUID?
+    ) throws -> RecordingItem {
+        try finishRecording(
+            temporaryAudioURL: temporaryAudioURL, requestedName: requestedName, source: source,
+            startedAt: startedAt, endedAt: endedAt, durationSecondsOverride: durationSecondsOverride,
+            recoveredAt: recoveredAt, recoveryNote: recoveryNote, segmentCount: segmentCount,
+            confidenceReport: confidenceReport, recordingID: recordingID, excludedApplications: nil
+        )
+    }
+
+    public func finishRecording(
         temporaryAudioURL: URL,
         requestedName: String,
         source: AudioSource,
@@ -319,7 +359,8 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
         recoveryNote: String? = nil,
         segmentCount: Int? = nil,
         confidenceReport: RecordingConfidenceReport? = nil,
-        recordingID: UUID? = nil
+        recordingID: UUID? = nil,
+        excludedApplications: [String]? = nil
     ) throws -> RecordingItem {
         LibraryIO.begin(); defer { LibraryIO.end() }
         try ensureFolderExists()
@@ -351,7 +392,8 @@ public final class RecordingLibrary: RecordingLibraryServing, @unchecked Sendabl
             recoveryNote: recoveryNote?.trimmingCharacters(in: .whitespacesAndNewlines),
             segmentCount: segmentCount,
             confidenceReport: confidenceReport,
-            titleSource: .default
+            titleSource: .default,
+            excludedApplications: excludedApplications?.isEmpty == false ? excludedApplications : nil
         )
         let item = RecordingItem(metadata: metadata, folderURL: folderURL)
         return try indexedWrite(changed: { [$0] }) {

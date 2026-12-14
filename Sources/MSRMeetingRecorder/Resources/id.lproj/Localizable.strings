@@ -508,3 +508,28 @@
 "No failed transcription can be retried: their audio was removed." = "Tidak ada transkripsi gagal yang dapat dicoba lagi: audionya sudah dihapus.";
 "1 whose audio was removed will be skipped." = "1 rekaman yang audionya sudah dihapus akan dilewati.";
 "%d whose audio was removed will be skipped." = "%d rekaman yang audionya sudah dihapus akan dilewati.";
+
+// MARK: - Capture options (1.5: excluded apps, recording quality)
+"System audio excluded: %@" = "Audio sistem dikecualikan: %@";
+"Choose an app to exclude from system audio" = "Pilih aplikasi yang dikecualikan dari audio sistem";
+"Recording quality" = "Kualitas rekaman";
+"%@ · %@ · ≈ %@ per hour" = "%@ · %@ · ≈ %@ per jam";
+"Standard" = "Standar";
+"Compact" = "Ringkas";
+"Voice" = "Suara";
+"AAC ~245 kbps stereo" = "AAC ~245 kbps stereo";
+"AAC 96 kbps stereo" = "AAC 96 kbps stereo";
+"AAC 64 kbps mono" = "AAC 64 kbps mono";
+"A 2-hour meeting is about %@." = "Rapat 2 jam berukuran sekitar %@.";
+"Exclude apps from system audio" = "Kecualikan aplikasi dari audio sistem";
+"Add…" = "Tambah…";
+"No apps excluded: all system audio is recorded." = "Tidak ada aplikasi yang dikecualikan: semua audio sistem direkam.";
+"An excluded app is left out when a recording starts or resumes while it is running." = "Aplikasi yang dikecualikan tidak ikut terekam bila sedang berjalan saat rekaman dimulai atau dilanjutkan.";
+"Locked while recording: quality and excluded apps apply to the next recording." = "Terkunci saat merekam: kualitas dan aplikasi yang dikecualikan berlaku untuk rekaman berikutnya.";
+"Remove from the list" = "Hapus dari daftar";
+"Remove %@" = "Hapus %@";
+"Running apps" = "Aplikasi yang berjalan";
+"No other apps are running." = "Tidak ada aplikasi lain yang berjalan.";
+"Choose application…" = "Pilih aplikasi…";
+"Mac system audio except excluded apps" = "Audio sistem Mac kecuali aplikasi yang dikecualikan";
+"Apps excluded" = "Aplikasi dikecualikan";

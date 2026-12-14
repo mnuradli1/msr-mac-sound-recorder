@@ -577,7 +577,9 @@ final class UIWalkthrough {
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
         await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
         await step("15-find-and-highlight") { try await self.findAndHighlight() }
-        // 1.5 steps 17 and 18 (capture, notes vault) go here, before 16-storage.
+        await step("17-capture-settings") { try await self.captureSettings() }
+        // 1.5 step 18 (notes vault) goes here, before 16-storage.
+        // 16-storage stays last: it removes the audio of a fixture recording.
         await step("16-storage") { try await self.storageManagement() }
     }
 
@@ -765,7 +767,7 @@ final class UIWalkthrough {
     }
 
     /// The pop-up button of a Picker whose identifier may sit on the button or a wrapper.
-    private func popUpButton(identifier: String, window: String) async throws -> AXNode {
+    func popUpButton(identifier: String, window: String) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         if control.role == kAXPopUpButtonRole { return control }
