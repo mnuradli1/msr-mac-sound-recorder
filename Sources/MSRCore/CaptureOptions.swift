@@ -123,9 +123,7 @@ public enum SystemAudioExclusion {
     }
 
     /// `.excluding` lists every running bundle identifier that is excluded
-    /// (exact match, ignoring case; no prefix matching, so excluding a browser
-    /// never excludes its installed web apps such as `com.google.Chrome.app.*`).
-    /// Nothing matched (or nothing excluded) keeps the 1.0 filter.
+    /// (`isExcluded`). Nothing matched (or nothing excluded) keeps the 1.0 filter.
     public static func filterPlan(
         running: [(bundleID: String, name: String)],
         excluded: Set<String>
@@ -139,11 +137,35 @@ public enum SystemAudioExclusion {
         return bundleIDs.isEmpty ? .allSystemAudio : .excluding(bundleIDs.sorted())
     }
 
-    /// Exact match, ignoring case.
+    /// Ignoring case: the excluded identifier itself, or one of its helper
+    /// processes, `<id>.helper` and `<id>.helper.<anything>` (Chrome's
+    /// `com.google.Chrome.helper.Renderer` plays a tab's audio). The `.`
+    /// boundary means `com.apple.Safari` never matches
+    /// `com.apple.SafariTechnologyPreview`, and installed web apps such as
+    /// `com.google.Chrome.app.*` are not excluded with their browser.
     public static func isExcluded(bundleID: String, by excluded: Set<String>) -> Bool {
         let candidate = bundleID.lowercased()
         guard !candidate.isEmpty else { return false }
-        return excluded.contains { $0.lowercased() == candidate }
+        return excluded.contains { entry in
+            let id = entry.lowercased()
+            guard !id.isEmpty else { return false }
+            if candidate == id { return true }
+            let helper = id + ".helper"
+            return candidate == helper || candidate.hasPrefix(helper + ".")
+        }
+    }
+
+    /// The bundle identifiers among `applied` that belong to `excludedID`
+    /// (itself or a helper), for recording which exclusions really took effect.
+    public static func appliedNames(
+        matched: [RunningApplicationInfo],
+        applied: [String]?
+    ) -> [String] {
+        guard let applied else { return matched.map(\.name) }
+        let appliedSet = Set(applied.map { $0.lowercased() })
+        return matched.filter { info in
+            appliedSet.contains { isExcluded(bundleID: $0, by: [info.bundleID]) }
+        }.map(\.name)
     }
 
     /// Whether `source` captures system audio at all (exclusions only matter then).

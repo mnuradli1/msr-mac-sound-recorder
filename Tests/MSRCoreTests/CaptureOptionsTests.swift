@@ -44,10 +44,31 @@ struct CaptureOptionsPureTests {
         #expect(SystemAudioExclusion.filterPlan(running: running, excluded: ["com.spotify.client"]) == .allSystemAudio)
         #expect(SystemAudioExclusion.filterPlan(running: [], excluded: ["com.apple.Music"]) == .allSystemAudio)
         #expect(SystemAudioExclusion.filterPlan(running: running, excluded: ["com.apple.music"]) == .excluding(["com.apple.Music"]))
-        // Exact ids only: excluding a browser does not exclude its helpers or installed web apps.
+        // The app and its `.helper` processes (dot boundary), never look-alikes.
         #expect(SystemAudioExclusion.filterPlan(running: running, excluded: ["com.google.Chrome"])
-            == .excluding(["com.google.Chrome"]))
+            == .excluding(["com.google.Chrome", "com.google.Chrome.helper"]))
         #expect(!SystemAudioExclusion.isExcluded(bundleID: "", by: [""]))
+    }
+
+    @Test func helperMatchNeedsADotBoundary() {
+        let excluded: Set<String> = ["com.apple.Safari", "com.google.Chrome"]
+        #expect(SystemAudioExclusion.isExcluded(bundleID: "com.apple.Safari", by: excluded))
+        #expect(!SystemAudioExclusion.isExcluded(bundleID: "com.apple.SafariTechnologyPreview", by: excluded))
+        #expect(SystemAudioExclusion.isExcluded(bundleID: "com.google.Chrome.helper", by: excluded))
+        #expect(SystemAudioExclusion.isExcluded(bundleID: "com.google.Chrome.helper.Renderer", by: excluded))
+        #expect(!SystemAudioExclusion.isExcluded(bundleID: "com.google.Chrome.helperX", by: excluded))
+        #expect(!SystemAudioExclusion.isExcluded(bundleID: "com.google.Chrome.app.abcdef", by: excluded))
+        #expect(!SystemAudioExclusion.isExcluded(bundleID: "com.google.Chromecast", by: excluded))
+    }
+
+    @Test func metadataKeepsOnlyAppliedExclusions() {
+        let matched = [RunningApplicationInfo(bundleID: "com.apple.Music", name: "Music"),
+                       RunningApplicationInfo(bundleID: "com.google.Chrome", name: "Google Chrome")]
+        // Unknown (fake recorders): as before, every matched app.
+        #expect(SystemAudioExclusion.appliedNames(matched: matched, applied: nil) == ["Music", "Google Chrome"])
+        // ScreenCaptureKit resolved only Chrome's helper: only Chrome is recorded.
+        #expect(SystemAudioExclusion.appliedNames(matched: matched, applied: ["com.google.Chrome.helper"]) == ["Google Chrome"])
+        #expect(SystemAudioExclusion.appliedNames(matched: matched, applied: []) == [])
     }
 
     @Test func exclusionsOnlyApplyToSourcesWithSystemAudioAndMergeAcrossSegments() {

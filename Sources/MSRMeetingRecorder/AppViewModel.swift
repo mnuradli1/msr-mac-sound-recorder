@@ -1691,13 +1691,14 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
-            applyCaptureOptions(to: &manifest, recorder: recorder, newSession: true)
+            let resolvedExclusions = applyCaptureOptions(to: &manifest, recorder: recorder, newSession: true)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
             installCaptureFailureHandler(sessionID: manifest.id, segmentFileName: temporaryURL.lastPathComponent)
             try await recorder.start(source: source, outputURL: temporaryURL)
             var capturingManifest = manifest
+            recordAppliedExclusions(resolvedExclusions, recorder: recorder, into: &capturingManifest)
             capturingManifest.state = .capturing
             capturingManifest.microphoneFileName = recorder.captureArtifacts?.microphoneFileName
             capturingManifest.systemFileName = recorder.captureArtifacts?.systemFileName
@@ -1760,12 +1761,13 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
-            applyCaptureOptions(to: &manifest, recorder: recorder, newSession: false)
+            let resolvedExclusions = applyCaptureOptions(to: &manifest, recorder: recorder, newSession: false)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
             installCaptureFailureHandler(sessionID: manifest.id, segmentFileName: temporaryURL.lastPathComponent)
             try await recorder.start(source: source, outputURL: temporaryURL)
+            recordAppliedExclusions(resolvedExclusions, recorder: recorder, into: &manifest)
             manifest.state = .capturing
             manifest.microphoneFileName = recorder.captureArtifacts?.microphoneFileName
             manifest.systemFileName = recorder.captureArtifacts?.systemFileName

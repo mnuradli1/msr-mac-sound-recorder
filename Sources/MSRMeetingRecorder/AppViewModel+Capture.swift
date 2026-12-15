@@ -97,7 +97,10 @@ extension AppViewModel {
     /// resume): the session's quality (fixed at session start and kept in the
     /// manifest, so recovery encodes the same way) and the app exclusions,
     /// resolved against the apps running now and merged into the manifest.
-    func applyCaptureOptions(to manifest: inout RecordingSessionManifest, recorder: AudioRecording, newSession: Bool) {
+    /// Returns the running apps the exclusions resolved to; after the
+    /// recorder started, `recordAppliedExclusions` keeps only those it applied.
+    @discardableResult
+    func applyCaptureOptions(to manifest: inout RecordingSessionManifest, recorder: AudioRecording, newSession: Bool) -> [RunningApplicationInfo] {
         if newSession || manifest.recordingQuality == nil {
             manifest.recordingQuality = settings.recordingQuality
         }
@@ -109,7 +112,15 @@ extension AppViewModel {
             running: captureOptions.runningApplications(),
             excluded: Set(excluded)
         )
-        manifest.excludedApplications = SystemAudioExclusion.merged(manifest.excludedApplications, with: resolved.matched.map(\.name))
+        captureOptions.setActiveExclusionNames(manifest.excludedApplications ?? [])
+        return resolved.matched
+    }
+
+    /// After `recorder.start`: adds to the manifest (and so the recording's
+    /// metadata) only the apps ScreenCaptureKit actually excluded.
+    func recordAppliedExclusions(_ matched: [RunningApplicationInfo], recorder: AudioRecording, into manifest: inout RecordingSessionManifest) {
+        let names: [String] = SystemAudioExclusion.appliedNames(matched: matched, applied: recorder.appliedExcludedApplicationBundleIDs)
+        manifest.excludedApplications = SystemAudioExclusion.merged(manifest.excludedApplications, with: names)
         captureOptions.setActiveExclusionNames(manifest.excludedApplications ?? [])
     }
 

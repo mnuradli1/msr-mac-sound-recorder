@@ -48,7 +48,7 @@ struct CaptureOptionsSettingsRows: View {
                     excludedRow(bundleID)
                 }
             }
-            Text("An excluded app is left out when a recording starts or resumes while it is running.")
+            Text("An excluded app (and its helper processes) is left out when it is running as a recording starts or resumes and macOS screen capture can find it. Audio played through another app's process may still be recorded.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

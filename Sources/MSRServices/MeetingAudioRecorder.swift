@@ -18,6 +18,9 @@ public protocol AudioRecording: AnyObject, Sendable {
     /// Bundle identifiers to exclude from system audio, resolved against the
     /// running apps at each `start` (1.5). Applies from the next `start`.
     func setExcludedApplicationBundleIDs(_ bundleIDs: [String])
+    /// The bundle identifiers the last `start` actually excluded (resolved by
+    /// ScreenCaptureKit); `nil` when the recorder cannot tell.
+    var appliedExcludedApplicationBundleIDs: [String]? { get }
     /// Encoding of the M4A produced at `stop` (1.5). Applies from the next `start`.
     func setRecordingQuality(_ quality: RecordingQuality)
 }
@@ -44,6 +47,7 @@ public extension AudioRecording {
     func setMicrophoneDeviceUID(_ uid: String?) {}
     /// Default for conformers (e.g. test fakes and the replay recorder) that ignore exclusions.
     func setExcludedApplicationBundleIDs(_ bundleIDs: [String]) {}
+    var appliedExcludedApplicationBundleIDs: [String]? { nil }
     /// Default for conformers that do not encode audio themselves.
     func setRecordingQuality(_ quality: RecordingQuality) {}
 }
@@ -83,6 +87,12 @@ public final class MeetingAudioRecorder: AudioRecording, @unchecked Sendable {
 
     public func setExcludedApplicationBundleIDs(_ bundleIDs: [String]) {
         excludedApplicationBundleIDs = bundleIDs
+    }
+
+    public var appliedExcludedApplicationBundleIDs: [String]? {
+        if let combinedRecorder { return combinedRecorder.appliedExcludedApplicationBundleIDs }
+        if let screenRecorder { return screenRecorder.appliedExcludedApplicationBundleIDs }
+        return microphoneRecorder == nil ? nil : []
     }
 
     public func setRecordingQuality(_ quality: RecordingQuality) {
@@ -349,6 +359,7 @@ private final class MicrophoneAudioRecorder: NSObject, AVAudioRecorderDelegate, 
 private final class CombinedAudioRecorder {
     private let microphoneRecorder: MicrophoneAudioRecorder
     private let systemRecorder: ScreenCaptureAudioRecorder
+    var appliedExcludedApplicationBundleIDs: [String] { systemRecorder.appliedExcludedApplicationBundleIDs }
     private let quality: RecordingQuality
     private var outputURL: URL?
     private var microphoneURL: URL?
@@ -467,6 +478,8 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
     private let onSourceLevelUpdate: (@Sendable (AudioSignalChannel, Float) -> Void)?
     private let onCaptureFailure: (@Sendable (Error) -> Void)?
     private let excludedApplicationBundleIDs: [String]
+    /// What the last `start` excluded (set before the stream starts).
+    private(set) var appliedExcludedApplicationBundleIDs: [String] = []
     private let quality: RecordingQuality
     private var stream: SCStream?
     private var outputURL: URL?
@@ -523,10 +536,12 @@ final class ScreenCaptureAudioRecorder: NSObject, SCStreamOutput, SCStreamDelega
         switch SystemAudioExclusion.filterPlan(running: running, excluded: excluded) {
         case .allSystemAudio:
             filter = SCContentFilter(display: display, excludingWindows: [])
+            appliedExcludedApplicationBundleIDs = []
         case let .excluding(bundleIDs):
             let matched = Set(bundleIDs)
             let applications = content.applications.filter { matched.contains($0.bundleIdentifier) }
             filter = SCContentFilter(display: display, excludingApplications: applications, exceptingWindows: [])
+            appliedExcludedApplicationBundleIDs = applications.map(\.bundleIdentifier)
         }
         let configuration = SCStreamConfiguration()
         configuration.width = 2

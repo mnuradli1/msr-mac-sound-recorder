@@ -524,7 +524,7 @@
 "Exclude apps from system audio" = "Exclude apps from system audio";
 "Add…" = "Add…";
 "No apps excluded: all system audio is recorded." = "No apps excluded: all system audio is recorded.";
-"An excluded app is left out when a recording starts or resumes while it is running." = "An excluded app is left out when a recording starts or resumes while it is running.";
+"An excluded app (and its helper processes) is left out when it is running as a recording starts or resumes and macOS screen capture can find it. Audio played through another app's process may still be recorded." = "An excluded app (and its helper processes) is left out when it is running as a recording starts or resumes and macOS screen capture can find it. Audio played through another app's process may still be recorded.";
 "Locked while recording: quality and excluded apps apply to the next recording." = "Locked while recording: quality and excluded apps apply to the next recording.";
 "Remove from the list" = "Remove from the list";
 "Remove %@" = "Remove %@";
