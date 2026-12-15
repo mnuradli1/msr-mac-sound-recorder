@@ -104,6 +104,25 @@ struct EncodeFallbackTests {
         #expect(try await duration(of: joined) > 2)
     }
 
+    @Test func cancelledEncodeDoesNotFallBack() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("msr-encode-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = folder.appendingPathComponent("out.m4a")
+        let cancelled: AudioTrackMixer.QualityEncoder = { _, _, url, _ in
+            try Data("partial".utf8).write(to: url)
+            throw CancellationError()
+        }
+
+        let clip: URL = Self.clip
+        await #expect(throws: CancellationError.self) {
+            _ = try await AudioTrackMixer.mixToSingleM4A(
+                inputs: [TimedAudioInput(url: clip)], outputURL: output, quality: .voice, encoder: cancelled)
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path), "a cancelled encode left an output file")
+        #expect(FileManager.default.fileExists(atPath: clip.path), "input removed")
+    }
+
     @Test func workingEncoderKeepsTheRequestedQuality() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("msr-encode-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

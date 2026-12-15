@@ -147,6 +147,10 @@ public enum AudioTrackMixer {
             do {
                 try await encoder(composition, audioMix, outputURL, quality)
                 return quality
+            } catch is CancellationError {
+                // A cancelled encode stops here: no standard export is started.
+                try? FileManager.default.removeItem(at: outputURL)
+                throw CancellationError()
             } catch {
                 let reason = error.localizedDescription
                 logger.error("\(quality.rawValue, privacy: .public) encode failed (\(reason, privacy: .public)); exporting at standard quality")
