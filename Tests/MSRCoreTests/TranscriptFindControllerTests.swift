@@ -124,6 +124,37 @@ struct TranscriptFindControllerTests {
         #expect(find.editRanges.count == 3)
     }
 
+    /// 1.5 review, finding 10: the index restarts on a Read/Edit switch, and
+    /// Replace re-finds in the live text instead of using stale ranges.
+    @Test func replaceUsesLiveMatchesAndModeSwitchResetsTheIndex() async throws {
+        let (model, _) = try await makeModel()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let find = model.transcriptFind
+        find.open(.replace)
+        find.isEditMode = true
+        find.findText = "rapat"
+        find.replaceText = "meeting"
+        #expect(await waitUntil { find.editRanges.count == 3 })
+        find.next(); find.next()
+        #expect(find.currentIndex == 2)
+        find.isEditMode = false
+        #expect(find.currentIndex == 0)
+        find.isEditMode = true
+        #expect(find.currentIndex == 0)
+        #expect(find.showsTimestampNotice)
+
+        // The text changes and Replace is pressed before the debounced search ran.
+        find.next()
+        let highlighted = find.editRanges[1]
+        model.transcriptText = "Rapat kecil.\n\n" + model.transcriptText
+        find.replaceCurrent()
+        #expect(!find.isReplacing)
+        #expect(model.transcriptText.hasPrefix("Rapat kecil."), "replaced at a stale index")
+        #expect(!model.transcriptText.contains("meeting"))
+        #expect(find.editRanges.count == 4)
+        #expect(find.editRanges[find.currentIndex].lowerBound >= highlighted.lowerBound)
+    }
+
     @Test func replaceAllIsDroppedWhenTheTextChangedMeanwhile() async throws {
         let (model, _) = try await makeModel()
         defer { try? FileManager.default.removeItem(at: folder) }

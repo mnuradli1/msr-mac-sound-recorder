@@ -568,3 +568,4 @@
 "Save notes for %d recordings to the folder?" = "Notizen für %d Aufnahmen im Ordner sichern?";
 "Notes in %@ are already up to date." = "Die Notizen in %@ sind bereits aktuell.";
 "No notes to save: the recording has no transcript or summary yet." = "Keine Notizen zum Sichern: Die Aufnahme hat noch kein Transkript und keine Zusammenfassung.";
+"Replacing edits the transcript text: Read mode then shows it without timestamps or jump to audio." = "Ersetzen bearbeitet den Transkripttext: Der Lesemodus zeigt ihn danach ohne Zeitmarken und ohne Sprung zum Audio.";

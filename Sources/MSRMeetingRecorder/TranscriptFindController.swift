@@ -34,8 +34,15 @@ final class TranscriptFindController: ObservableObject {
     @Published var replaceText = ""
     @Published var caseSensitive = false
     @Published var wholeWord = false
-    /// Mirrors the Notes tab's Read/Edit switch (set by the panel).
-    @Published var isEditMode = false
+    /// Mirrors the Notes tab's Read/Edit switch (set by the panel). Read and
+    /// Edit count different matches, so the current match starts over.
+    @Published var isEditMode = false {
+        didSet {
+            guard oldValue != isEditMode else { return }
+            pendingEditOffset = nil
+            currentIndex = 0
+        }
+    }
 
     /// Read mode: matches in `readModeSegments` order.
     @Published private(set) var readMatches: [TranscriptMatch] = []
@@ -198,9 +205,30 @@ final class TranscriptFindController: ObservableObject {
 
     // MARK: Replace
 
-    /// Replaces the current match (Edit mode).
+    /// Before the first replace on a transcript with timestamps: replacing
+    /// edits the text, after which Read mode has no timestamps or jump to audio.
+    var showsTimestampNotice: Bool {
+        guard lastReplace == nil, let owner else { return false }
+        return owner.transcriptSegments.contains { $0.startTime != nil }
+    }
+
+    /// Replaces the current match (Edit mode). The matches are found again in
+    /// the live text first: when the highlighted match is no longer there
+    /// (the text changed since the last search), nothing is replaced and the
+    /// nearest live match is shown instead.
     func replaceCurrent() {
-        guard canReplace, editRanges.indices.contains(currentIndex) else { return }
+        guard canReplace, let owner, editRanges.indices.contains(currentIndex) else { return }
+        let highlighted = editRanges[currentIndex]
+        let live: [Range<Int>] = TranscriptMatcher.editableRanges(in: owner.transcriptText, term: findText, options: options)
+        guard live.indices.contains(currentIndex), live[currentIndex] == highlighted else {
+            editRanges = live
+            currentIndex = live.firstIndex { $0.lowerBound >= highlighted.lowerBound } ?? 0
+            lastKey = nil
+            owner.statusMessage = owner.L("The transcript changed; nothing was replaced.")
+            reveal()
+            recompute()
+            return
+        }
         let index = currentIndex
         let term = findText
         let replacement = replaceText

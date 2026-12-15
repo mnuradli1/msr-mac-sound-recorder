@@ -17,6 +17,13 @@ struct TranscriptFindBar: View {
                 if find.barMode == .replace, find.isEditMode {
                     replaceRow
                     replaceExtrasRow
+                    if find.showsTimestampNotice {
+                        Text("Replacing edits the transcript text: Read mode then shows it without timestamps or jump to audio.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                            .accessibilityIdentifier("msr.notes.find.timestampNotice")
+                    }
                 }
             } else {
                 searchRow
