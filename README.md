@@ -1,6 +1,6 @@
 # MSR Mac Meeting Recorder
 
-MSR 1.4B is a native macOS meeting-recording workbench built with SwiftUI. It records microphone audio, all Mac system audio, or both; saves automatically on sleep; and turns recordings into editable, searchable, exportable meeting notes with ElevenLabs or OpenAI for transcription and OpenAI or DeepSeek for summaries and titles.
+MSR 1.5A is a native macOS meeting-recording workbench built with SwiftUI. It records microphone audio, all Mac system audio, or both; saves automatically on sleep; and turns recordings into editable, searchable, exportable meeting notes with ElevenLabs or OpenAI for transcription and OpenAI or DeepSeek for summaries and titles.
 
 The 1.0B sleep-safety update retains PCM audio until the final M4A is published.
 See [automatic save on sleep](docs/SLEEP_SAFETY.md) for behavior, verification,
@@ -70,7 +70,7 @@ Settings → General → Storage shows the library size, the audio share of it, 
 
 - **Delete Audio, Keep Notes…** (⋯ menu, the row's context menu, or the Recording menu) removes only the audio file and its waveform cache of a recording that has a transcript. A confirmation names the recording and the space freed; there is no undo after it. The row stays with a "no audio" badge, the transcript, summary, speaker names and exports keep working, and the Review tab says when the audio was removed. Playback, trimming and (re-)transcription are disabled for it; Show in Finder reveals the transcript instead. The removal is journaled like a delete, so an interrupted one is finished on the next launch, and the metadata (`audioRemovedAt`) is always written before any audio is removed.
 - **Remove audio after** (Off by default; 30, 90, 180 or 365 days) never deletes on its own. At launch and at most once a day it lists recordings older than that (counted from the end of the recording, or from the import date) that still have audio and a transcript, and are not playing, being edited, transcribed or summarized, then shows "N recordings (X GB) are older than D days. Review…". Only **Remove audio** in the review sheet removes anything, and each checked recording is checked again first.
-- Older versions (1.4B and earlier) do not list recordings whose audio was removed, and reset their settings if the sort order is Largest/Smallest first. The files stay on disk.
+- Older versions (1.4B and earlier) do not list recordings whose audio was removed; the notes and transcript files stay on disk. Settings saved by 1.5 stay readable by 1.4, which falls back to Newest first and the system language for the options it does not know.
 
 Snapshot hooks: `MSR_UI_SNAPSHOT_RETENTION_DAYS=<n>` runs a retention pass (notice), `MSR_UI_SNAPSHOT_RETENTION_REVIEW=1` opens and captures the review sheet; `scripts/ui_snapshots.sh` builds a `-storage` copy of the fixture for these shots.
 
@@ -118,7 +118,7 @@ chmod +x scripts/package_app.sh
 open dist/MSR\ Meeting\ Recorder.app
 ```
 
-The script creates `dist/MSR-Meeting-Recorder-1.4B-app.zip`, `dist/MSR-Meeting-Recorder-1.4B.dmg`, SHA-256 checksums, provenance metadata, and a generated Homebrew cask. Set `APPLE_SIGNING_IDENTITY` and `APPLE_NOTARY_PROFILE` for Developer ID signing and notarization; otherwise it produces a hardened ad-hoc build.
+The script creates `dist/MSR-Meeting-Recorder-1.5A-app.zip`, `dist/MSR-Meeting-Recorder-1.5A.dmg`, SHA-256 checksums, provenance metadata, and a generated Homebrew cask. Set `APPLE_SIGNING_IDENTITY` and `APPLE_NOTARY_PROFILE` for Developer ID signing and notarization; otherwise it produces a hardened ad-hoc build.
 
 ## API Keys
 
