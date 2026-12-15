@@ -21,6 +21,10 @@ struct ParityTests {
         #expect(settings.transcriptionLanguage == .automatic)
         // Settings written before onboarding existed belong to an existing user.
         #expect(settings.hasCompletedOnboarding)
+        #expect(!settings.automaticUpdateCheck)
+        #expect(!settings.notesSyncEnabled)
+        #expect(settings.notesSyncWhen == .summaryReady)
+        #expect(settings.notesFileNameTemplate == NotesFileNameTemplate.defaultTemplate)
     }
 
     @Test func releaseOnePointTwoSettingsRoundTripAndUnknownValuesFallBack() throws {

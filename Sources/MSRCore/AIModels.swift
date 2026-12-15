@@ -131,6 +131,8 @@ public enum TranscriptionLanguage: String, Codable, CaseIterable, Identifiable, 
 
 public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sendable {
     case newest, oldest, nameAscending, nameDescending, durationLongest, durationShortest
+    /// By size on disk (audio plus sidecars, `RecordingStorageFacts.totalBytes`).
+    case sizeLargest, sizeSmallest
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
@@ -140,6 +142,8 @@ public enum RecordingSortOrder: String, Codable, CaseIterable, Identifiable, Sen
         case .nameDescending: "Name Z–A"
         case .durationLongest: "Longest"
         case .durationShortest: "Shortest"
+        case .sizeLargest: "Largest first"
+        case .sizeSmallest: "Smallest first"
         }
     }
 }
@@ -151,14 +155,41 @@ public enum AppTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
-    case system, english, indonesian
+    case system, english, indonesian, malay, spanish, german
     public var id: String { rawValue }
+    /// Each language's name in that language ("System" is localized by the picker).
     public var displayName: String {
         switch self {
         case .system: "System"
         case .english: "English"
         case .indonesian: "Bahasa Indonesia"
+        case .malay: "Bahasa Melayu"
+        case .spanish: "Español"
+        case .german: "Deutsch"
         }
+    }
+
+    /// The `.lproj` / locale code; `nil` for `.system` (follow macOS).
+    public var localeIdentifier: String? {
+        switch self {
+        case .system: nil
+        case .english: "en"
+        case .indonesian: "id"
+        case .malay: "ms"
+        case .spanish: "es"
+        case .german: "de"
+        }
+    }
+
+    /// Locale for SwiftUI's `\.locale` environment.
+    public var locale: Locale {
+        localeIdentifier.map { Locale(identifier: $0) } ?? .current
+    }
+
+    /// A value written by a newer build (or garbage) decodes as `.system`.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = AppLanguage(rawValue: raw) ?? .system
     }
 }
 
@@ -210,6 +241,28 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// `.default` (`false`); settings saved before this key existed decode as
     /// `true` (an existing user upgrading never sees the first-run sheet).
     public var hasCompletedOnboarding: Bool
+    /// Checks GitHub for a newer release at most once a day at launch. Off by
+    /// default (local-first); "Check for Updates…" works either way.
+    public var automaticUpdateCheck: Bool
+
+    /// Audio retention rule: recordings older than this many days are
+    /// proposed for "remove audio, keep notes" (reviewed and confirmed by the
+    /// user; nothing is ever removed automatically). `nil` (default) keeps
+    /// audio forever. See `AudioRetention`.
+    public var audioRetentionDays: Int?
+    /// Bundle identifiers excluded from system-audio capture (1.5, #10). Resolved
+    /// against the running apps at each segment start. Defaults to empty.
+    public var excludedSystemAudioBundleIDs: [String]
+    /// Encoding of finished recordings (1.5, #12). Defaults to `.standard` (unchanged behavior).
+    public var recordingQuality: RecordingQuality
+    /// Writes each recording's meeting notes (Markdown + YAML front matter) to
+    /// the notes folder chosen in Settings (an Obsidian vault works). The
+    /// folder itself is a bookmark kept outside `AppSettings`. Defaults to `false`.
+    public var notesSyncEnabled: Bool
+    /// When a recording's note is written. Defaults to `.summaryReady`.
+    public var notesSyncWhen: NotesSyncTrigger
+    /// File name of each note (`{date}`, `{time}`, `{title}`), without `.md`.
+    public var notesFileNameTemplate: String
 
     public static let `default` = AppSettings(
         provider: .elevenLabs,
@@ -235,7 +288,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: false,
         windowWidth: 1_180,
         windowHeight: 760,
-        hasCompletedOnboarding: false
+        hasCompletedOnboarding: false,
+        automaticUpdateCheck: false,
+        audioRetentionDays: nil,
+        excludedSystemAudioBundleIDs: [],
+        recordingQuality: .standard,
+        notesSyncEnabled: false,
+        notesSyncWhen: .summaryReady,
+        notesFileNameTemplate: NotesFileNameTemplate.defaultTemplate
     )
 
     public init(
@@ -262,7 +322,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         localAPIEnabled: Bool = false,
         windowWidth: Double = 1_180,
         windowHeight: Double = 760,
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        automaticUpdateCheck: Bool = false,
+        audioRetentionDays: Int? = nil,
+        excludedSystemAudioBundleIDs: [String] = [],
+        recordingQuality: RecordingQuality = .standard,
+        notesSyncEnabled: Bool = false,
+        notesSyncWhen: NotesSyncTrigger = .summaryReady,
+        notesFileNameTemplate: String = NotesFileNameTemplate.defaultTemplate
     ) {
         self.provider = provider
         self.recordingsFolderPath = recordingsFolderPath
@@ -288,6 +355,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.windowWidth = windowWidth
         self.windowHeight = windowHeight
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.automaticUpdateCheck = automaticUpdateCheck
+        self.audioRetentionDays = audioRetentionDays
+        self.excludedSystemAudioBundleIDs = excludedSystemAudioBundleIDs
+        self.recordingQuality = recordingQuality
+        self.notesSyncEnabled = notesSyncEnabled
+        self.notesSyncWhen = notesSyncWhen
+        self.notesFileNameTemplate = notesFileNameTemplate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +371,64 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case rememberCredentials, showMenuBarControl, globalShortcutEnabled, localAPIEnabled, windowWidth, windowHeight
         case showMenuBarTimer
         case hasCompletedOnboarding
+        case automaticUpdateCheck
+        case audioRetentionDays
+        case excludedSystemAudioBundleIDs
+        case recordingQuality
+        case notesSyncEnabled
+        case notesSyncWhen
+        case notesFileNameTemplate
+        /// 1.5 values older builds cannot decode (see `encode(to:)`).
+        case sortOrderExtended
+        case languageExtended
+    }
+
+    /// 1.4 decodes `sortOrder` and `language` strictly and resets every
+    /// setting when either holds an unknown value. Values added in 1.5 are
+    /// therefore written under `sortOrderExtended` / `languageExtended`, with
+    /// a value 1.4 understands in the legacy key; decoding prefers the extended key.
+    public static let legacySortOrders: Set<RecordingSortOrder> = [
+        .newest, .oldest, .nameAscending, .nameDescending, .durationLongest, .durationShortest
+    ]
+    public static let legacyLanguages: Set<AppLanguage> = [.system, .english, .indonesian]
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(provider, forKey: .provider)
+        try c.encodeIfPresent(recordingsFolderPath, forKey: .recordingsFolderPath)
+        try c.encodeIfPresent(recordingsFolderBookmark, forKey: .recordingsFolderBookmark)
+        try c.encode(preferredSource, forKey: .preferredSource)
+        try c.encodeIfPresent(microphoneDeviceID, forKey: .microphoneDeviceID)
+        let legacySort: RecordingSortOrder = Self.legacySortOrders.contains(sortOrder) ? sortOrder : .newest
+        try c.encode(legacySort, forKey: .sortOrder)
+        if legacySort != sortOrder { try c.encode(sortOrder, forKey: .sortOrderExtended) }
+        try c.encode(silenceThreshold, forKey: .silenceThreshold)
+        try c.encode(playbackSpeed, forKey: .playbackSpeed)
+        try c.encode(theme, forKey: .theme)
+        let legacyLanguage: AppLanguage = Self.legacyLanguages.contains(language) ? language : .system
+        try c.encode(legacyLanguage, forKey: .language)
+        if legacyLanguage != language { try c.encode(language, forKey: .languageExtended) }
+        try c.encode(compressUploads, forKey: .compressUploads)
+        try c.encode(autoTitle, forKey: .autoTitle)
+        try c.encode(autoTranscribe, forKey: .autoTranscribe)
+        try c.encode(autoSummarize, forKey: .autoSummarize)
+        try c.encode(summaryProvider, forKey: .summaryProvider)
+        try c.encode(transcriptionLanguage, forKey: .transcriptionLanguage)
+        try c.encode(rememberCredentials, forKey: .rememberCredentials)
+        try c.encode(showMenuBarControl, forKey: .showMenuBarControl)
+        try c.encode(showMenuBarTimer, forKey: .showMenuBarTimer)
+        try c.encode(globalShortcutEnabled, forKey: .globalShortcutEnabled)
+        try c.encode(localAPIEnabled, forKey: .localAPIEnabled)
+        try c.encode(windowWidth, forKey: .windowWidth)
+        try c.encode(windowHeight, forKey: .windowHeight)
+        try c.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+        try c.encode(automaticUpdateCheck, forKey: .automaticUpdateCheck)
+        try c.encodeIfPresent(audioRetentionDays, forKey: .audioRetentionDays)
+        try c.encode(excludedSystemAudioBundleIDs, forKey: .excludedSystemAudioBundleIDs)
+        try c.encode(recordingQuality, forKey: .recordingQuality)
+        try c.encode(notesSyncEnabled, forKey: .notesSyncEnabled)
+        try c.encode(notesSyncWhen, forKey: .notesSyncWhen)
+        try c.encode(notesFileNameTemplate, forKey: .notesFileNameTemplate)
     }
 
     public init(from decoder: Decoder) throws {
@@ -307,11 +439,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         recordingsFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .recordingsFolderBookmark)
         preferredSource = try c.decodeIfPresent(AudioSource.self, forKey: .preferredSource) ?? defaults.preferredSource
         microphoneDeviceID = try c.decodeIfPresent(String.self, forKey: .microphoneDeviceID)
-        sortOrder = try c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder) ?? defaults.sortOrder
+        // `try?`: a sort order written by a newer build falls back instead of failing all settings.
+        let extendedSort: RecordingSortOrder? = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrderExtended)) ?? nil
+        let legacySort: RecordingSortOrder? = (try? c.decodeIfPresent(RecordingSortOrder.self, forKey: .sortOrder)) ?? nil
+        sortOrder = extendedSort ?? legacySort ?? defaults.sortOrder
         silenceThreshold = try c.decodeIfPresent(Double.self, forKey: .silenceThreshold) ?? defaults.silenceThreshold
         playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? defaults.theme
-        language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? defaults.language
+        // `try?`: an unknown or malformed language falls back instead of failing all settings.
+        let extendedLanguage: AppLanguage? = (try? c.decodeIfPresent(AppLanguage.self, forKey: .languageExtended)) ?? nil
+        let legacyLanguage: AppLanguage? = (try? c.decodeIfPresent(AppLanguage.self, forKey: .language)) ?? nil
+        language = extendedLanguage ?? legacyLanguage ?? defaults.language
         compressUploads = try c.decodeIfPresent(Bool.self, forKey: .compressUploads) ?? defaults.compressUploads
         autoTitle = try c.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? defaults.autoTitle
         autoTranscribe = try c.decodeIfPresent(Bool.self, forKey: .autoTranscribe) ?? defaults.autoTranscribe
@@ -330,6 +468,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         // user: don't show the first-run sheet after an upgrade. Fresh installs
         // have no saved settings at all and use `.default` (false).
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        automaticUpdateCheck = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateCheck) ?? defaults.automaticUpdateCheck
+        // Off unless a positive number of days was saved.
+        audioRetentionDays = ((try? c.decodeIfPresent(Int.self, forKey: .audioRetentionDays)) ?? nil).flatMap { $0 > 0 ? $0 : nil }
+        excludedSystemAudioBundleIDs = (try? c.decodeIfPresent([String].self, forKey: .excludedSystemAudioBundleIDs)) ?? defaults.excludedSystemAudioBundleIDs
+        // `try?`: a quality written by a newer build falls back to `.standard`.
+        recordingQuality = (try? c.decodeIfPresent(RecordingQuality.self, forKey: .recordingQuality)) ?? defaults.recordingQuality
+        notesSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .notesSyncEnabled) ?? defaults.notesSyncEnabled
+        notesSyncWhen = (try? c.decodeIfPresent(NotesSyncTrigger.self, forKey: .notesSyncWhen)) ?? defaults.notesSyncWhen
+        notesFileNameTemplate = try c.decodeIfPresent(String.self, forKey: .notesFileNameTemplate) ?? defaults.notesFileNameTemplate
     }
 }
 

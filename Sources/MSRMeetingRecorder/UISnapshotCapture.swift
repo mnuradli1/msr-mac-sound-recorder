@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MSRCore
 
 /// Developer hook for visual verification without screen-recording permission.
 ///
@@ -27,6 +28,9 @@ import Foundation
 /// - `MSR_UI_SNAPSHOT_ONBOARDING`: `1` opens the first-run onboarding sheet and
 ///   captures that sheet instead of the window; `MSR_UI_SNAPSHOT_ONBOARDING_STEP`
 ///   (`1`...`4`) picks its step. Without it, snapshot runs never show the sheet.
+/// - `MSR_UI_SNAPSHOT_LANGUAGE`: `en`, `id`, `ms`, `es`, `de` or `system` sets the
+///   UI language (in memory only). `scripts/ui_snapshots.sh` copies the `*.lproj`
+///   tables next to the debug executable so SwiftUI finds them in `Bundle.main`.
 /// - `MSR_UI_SNAPSHOT_KEEP_RUNNING`: when set, the app stays open after capturing.
 ///
 /// Pair it with `MSR_RECORDINGS_FOLDER` to point the app at a fixture library so
@@ -77,6 +81,14 @@ enum UISnapshotCapture {
         return environment["MSR_UI_SNAPSHOT_ONBOARDING_STEP"].flatMap { Int($0) }
     }
 
+    /// UI language for this snapshot run (`MSR_UI_SNAPSHOT_LANGUAGE=en|id|ms|es|de|system`);
+    /// `nil` keeps the saved setting.
+    nonisolated static var requestedLanguage: AppLanguage? {
+        guard isRequested, let code = environment["MSR_UI_SNAPSHOT_LANGUAGE"]?.lowercased() else { return nil }
+        if code == "system" { return .system }
+        return AppLanguage.allCases.first { $0.localeIdentifier == code }
+    }
+
     /// Runs before `bootstrap()` in snapshot runs only.
     ///
     /// A `swift run` build is unsigned, so reading the real app's Keychain items
@@ -90,9 +102,13 @@ enum UISnapshotCapture {
         viewModel.settingsPersistenceSuspended = true
         viewModel.settings.rememberCredentials = false
         viewModel.settings.localAPIEnabled = false
+        if let language = requestedLanguage { viewModel.settings.language = language }
         // The first-run sheet would cover every other snapshot; only an
         // onboarding snapshot shows it (as on a first launch).
         viewModel.settings.hasCompletedOnboarding = !requestsOnboarding
+        // 1.5 capture options: `MSR_UI_SNAPSHOT_EXCLUDED_APPS` (comma-separated bundle ids), `MSR_UI_SNAPSHOT_RECORDING_QUALITY`.
+        if let ids = environment["MSR_UI_SNAPSHOT_EXCLUDED_APPS"] { viewModel.settings.excludedSystemAudioBundleIDs = ids.split(separator: ",").map(String.init) }
+        if let quality = environment["MSR_UI_SNAPSHOT_RECORDING_QUALITY"].flatMap({ MSRCore.RecordingQuality(rawValue: $0) }) { viewModel.settings.recordingQuality = quality }
         // A key exported in the environment is real and already wins over the
         // Keychain, so only providers without one get a placeholder.
         if environment["ELEVENLABS_API_KEY"]?.isEmpty != false {
@@ -162,7 +178,7 @@ enum UISnapshotCapture {
                 scrollToBottomIfRequested(window)
                 try? await Task.sleep(for: .milliseconds(400))
             }
-        } else if requestsOnboarding {
+        } else if requestsOnboarding || environment["MSR_UI_SNAPSHOT_RETENTION_REVIEW"] == "1" {
             window = mainWindow()?.attachedSheet
             if window == nil {
                 FileHandle.standardError.write(Data("MSR snapshot: onboarding sheet is not open\n".utf8))
@@ -202,9 +218,25 @@ enum UISnapshotCapture {
             }
         }
 
+        // Storage: `RETENTION_DAYS=<n>` runs a retention pass (notice);
+        // `RETENTION_REVIEW=1` also opens the review sheet and captures it.
+        if let days = environment["MSR_UI_SNAPSHOT_RETENTION_DAYS"].flatMap({ Int($0) }) {
+            viewModel.storage.persistenceSuspended = true
+            viewModel.settings.audioRetentionDays = days
+            viewModel.runAudioRetentionPass(force: true)
+            if environment["MSR_UI_SNAPSHOT_RETENTION_REVIEW"] == "1" { viewModel.openRetentionReview() }
+        }
+
         if let tabName = environment["MSR_UI_SNAPSHOT_TAB"]?.lowercased(),
            let tab = RecordingDetailTab.allCases.first(where: { $0.rawValue.lowercased() == tabName }) {
             viewModel.selectedDetailTab = tab
+        }
+
+        if let term = environment["MSR_UI_SNAPSHOT_FIND"], !term.isEmpty {
+            let find = viewModel.transcriptFind
+            find.open(environment["MSR_UI_SNAPSHOT_FIND_MODE"] == "replace" ? .replace : .find)
+            find.findText = term
+            find.replaceText = environment["MSR_UI_SNAPSHOT_REPLACE"] ?? ""
         }
     }
 

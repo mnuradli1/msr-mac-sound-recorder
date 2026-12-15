@@ -71,11 +71,7 @@ struct SettingsView: View {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 }
 
@@ -111,6 +107,7 @@ private struct GeneralSettingsTab: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                StorageSettingsRows(viewModel: viewModel, storage: viewModel.storage)
             }
 
             Section("Capture") {
@@ -133,9 +130,12 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("System audio") {
-                    Text("All Mac system audio via ScreenCaptureKit")
+                    Text(LocalizedStringKey(viewModel.settings.excludedSystemAudioBundleIDs.isEmpty
+                        ? "All Mac system audio via ScreenCaptureKit"
+                        : "Mac system audio except excluded apps"))
                         .foregroundStyle(.secondary)
                 }
+                CaptureOptionsSettingsRows(viewModel: viewModel, captureOptions: viewModel.captureOptions)
                 LabeledContent("Silence threshold") {
                     HStack {
                         Slider(value: $viewModel.settings.silenceThreshold, in: 0.001...0.05)
@@ -164,11 +164,17 @@ private struct GeneralSettingsTab: View {
                     ForEach(AppTheme.allCases) { theme in Text(LocalizedStringKey(theme.displayName)).tag(theme) }
                 }
                 Picker("Language", selection: $viewModel.settings.language) {
-                    ForEach(AppLanguage.allCases) { language in Text(LocalizedStringKey(language.displayName)).tag(language) }
+                    // Languages are listed by their own names; only "System" is translated.
+                    ForEach(AppLanguage.allCases) { language in
+                        if language == .system { Text("System").tag(language) } else { Text(verbatim: language.displayName).tag(language) }
+                    }
                 }
             }
+
+            NotesFolderSettingsSection(viewModel: viewModel, notesSync: viewModel.notesSync)
         }
         .formStyle(.grouped)
+        .onAppear { viewModel.applyNotesSnapshotOverridesIfRequested() }
     }
 }
 
@@ -392,6 +398,7 @@ private struct AdvancedSettingsTab: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            DistributionSettingsSections(viewModel: viewModel, controller: viewModel.distribution)
         }
         .formStyle(.grouped)
     }

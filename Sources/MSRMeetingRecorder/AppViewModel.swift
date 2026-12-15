@@ -48,6 +48,9 @@ struct RetryAllFailedSummary: Equatable {
     var possiblyProcessedIDs: [UUID] = []
     var possiblyProcessedSeconds: TimeInterval = 0
     var includePossiblyProcessed = false
+    /// Failed recordings whose audio was removed ("Delete Audio, Keep
+    /// Notes"): they can never be transcribed again, so they are skipped.
+    var skippedAudioRemoved = 0
 
     /// The recordings that "Retry" would queue now.
     var selectedIDs: [UUID] { includePossiblyProcessed ? recordingIDs + possiblyProcessedIDs : recordingIDs }
@@ -79,6 +82,8 @@ final class AppViewModel: ObservableObject {
     /// presence and badges). Rebuilt once per library load and updated when
     /// the app writes a sidecar, so rendering a row never touches the disk.
     @Published private(set) var recordingRowFacts: [UUID: RecordingRowFacts] = [:]
+    /// Storage management: sizes, "Delete Audio, Keep Notes", retention (AppViewModel+Storage.swift).
+    let storage = StorageController()
     @Published var selectedRecording: RecordingItem?
     @Published var selectedSource: AudioSource = .micAndSystem
     @Published var settings: AppSettings
@@ -147,9 +152,15 @@ final class AppViewModel: ObservableObject {
     /// separate for the same reason (4 Hz while playing, continuous while a
     /// trim slider is dragged).
     let playback = PlaybackState()
+    /// Notes tab search highlighting and find & replace (`TranscriptFindController`).
+    lazy var transcriptFind = TranscriptFindController(owner: self)
+    /// 1.5 capture options: excluded apps and recording quality (`AppViewModel+Capture.swift`).
+    let captureOptions = CaptureOptionsController()
     /// The menu-bar quick recorder (status item + panel). Installed by the app
     /// scene (`installQuickRecorder()`); `nil` in tests and other hosts.
     private(set) var quickRecorder: QuickRecorderController?
+    /// Update check, status-message log and diagnostics export (`AppViewModel+Distribution.swift`).
+    let distribution = DistributionController()
     @Published var selectedExportFormat: TranscriptExportFormat = .markdown
     @Published var exportPreview = ""
     @Published var transcriptSaveMessage = ""
@@ -240,6 +251,8 @@ final class AppViewModel: ObservableObject {
     /// Full-text index (folded metadata always, transcript/summary text
     /// compressed within a byte budget); every query runs on it, off main.
     private let searchIndexer = RecordingSearchIndexer()
+    /// Writes meeting notes to the notes folder (`AppViewModel+NotesVault.swift`).
+    let notesSync = NotesSyncController()
     private var searchIndexTask: Task<Void, Never>?
     private var watchedFolderPath: String?
     /// The library folder as of the last load, patched for the app's own
@@ -546,7 +559,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var canPlaySelectedRecording: Bool {
-        selectedRecording != nil && RecordingInteractionPolicy.canPlayBack(during: workflowState)
+        selectedRecording?.hasAudio == true && RecordingInteractionPolicy.canPlayBack(during: workflowState)
     }
 
     var canSelectHistory: Bool {
@@ -636,6 +649,8 @@ final class AppViewModel: ObservableObject {
         case .nameDescending: return matches.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedDescending }
         case .durationLongest: return matches.sorted { $0.durationSeconds > $1.durationSeconds }
         case .durationShortest: return matches.sorted { $0.durationSeconds < $1.durationSeconds }
+        case .sizeLargest: return matches.sorted { storageBytes(for: $0) > storageBytes(for: $1) }
+        case .sizeSmallest: return matches.sorted { storageBytes(for: $0) < storageBytes(for: $1) }
         }
     }
 
@@ -731,18 +746,31 @@ final class AppViewModel: ObservableObject {
 
     /// `key` from Localizable.strings in the app language chosen in Settings
     /// (the system language for "System"); `key` itself when no table has it
-    /// (for example under `swift run`, whose main bundle has no tables).
+    /// (tables are found next to the executable in dev runs too, see
+    /// `localizedResourcesBundle`).
     func L(_ key: String) -> String {
-        let code: String?
-        switch settings.language {
-        case .system: code = nil
-        case .english: code = "en"
-        case .indonesian: code = "id"
-        }
-        let bundle = code
-            .flatMap { Bundle.main.path(forResource: $0, ofType: "lproj") }
-            .flatMap(Bundle.init(path:)) ?? .main
-        return bundle.localizedString(forKey: key, value: key, table: nil)
+        Self.localizationBundle(for: settings.language)
+            .localizedString(forKey: key, value: key, table: nil)
+    }
+
+    /// The `.lproj` bundle for `language`, or the resources bundle itself
+    /// (system language) when `language` is `.system` or has no table.
+    nonisolated static func localizationBundle(for language: AppLanguage, main: Bundle = .main) -> Bundle {
+        let resources = localizedResourcesBundle(main: main)
+        guard let code = language.localeIdentifier,
+              let path = resources.path(forResource: code, ofType: "lproj"),
+              let bundle = Bundle(path: path) else { return resources }
+        return bundle
+    }
+
+    /// `main` when it has the tables (the packaged app copies `*.lproj` into
+    /// Contents/Resources). A `swift build` / `swift run` executable has none;
+    /// there the SwiftPM resource bundle next to it is used. Looked up by URL,
+    /// never through `Bundle.module`, which would trap in the packaged app.
+    nonisolated static func localizedResourcesBundle(main: Bundle = .main) -> Bundle {
+        if main.path(forResource: "en", ofType: "lproj") != nil { return main }
+        let url = main.bundleURL.appendingPathComponent("MSRMacSoundRecorder_MSRMeetingRecorder.bundle")
+        return Bundle(url: url) ?? main
     }
 
     /// `L(format)` with `arguments` substituted (`%@`).
@@ -836,6 +864,7 @@ final class AppViewModel: ObservableObject {
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        startDistributionServices(isolatedHost: recordingsFolderOverride != nil)
         installPowerObservers()
         microphoneDevices = AudioDeviceCatalog.microphones()
         globalHotkeyService.configure(enabled: settings.globalShortcutEnabled) { [weak self] in
@@ -854,6 +883,7 @@ final class AppViewModel: ObservableObject {
         refreshSetupHealth()
         processTranscriptionQueueIfNeeded()
         await recoverInterruptedRecordings()
+        startAudioRetentionSchedule()
     }
 
     /// Loads the library synchronously on the main actor, for actions that
@@ -1006,20 +1036,28 @@ final class AppViewModel: ObservableObject {
     /// in-memory library without a full reload: list, row facts, search
     /// document, selection; `ownWrites` are recorded as the app's own so the
     /// folder watcher does not reload for them.
-    private func applyUpdatedRecording(_ updated: RecordingItem, ownWrites: [URL]) {
+    func applyUpdatedRecording(_ updated: RecordingItem, ownWrites: [URL]) {
         libraryMutationCounter += 1
         if let index = recordings.firstIndex(where: { $0.id == updated.id }) {
             recordings[index] = updated
         }
-        let facts = recordingRowFacts[updated.id]
-        recordingRowFacts[updated.id] = facts.map {
-            RecordingRowFacts(recording: updated, hasTranscript: $0.hasTranscript, hasSummary: $0.hasSummary)
-        } ?? LibraryLoader.rowFacts(for: updated, listing: nil)
+        // Re-read (sizes change with the metadata file; badges with the audio).
+        recordingRowFacts[updated.id] = LibraryLoader.rowFacts(for: updated, listing: nil)
         refreshSearchDocument(for: updated)
         if selectedRecording?.id == updated.id {
             selectedRecording = updated
         }
         noteOwnLibraryWrites(ownWrites)
+    }
+
+    /// The waveform cache of `recording` was written (selecting a recording
+    /// does that): only its sizes change. The recording, its search document
+    /// and its note are unchanged, so `recordings` is not republished and no
+    /// notes-folder write is scheduled.
+    func applyWaveformCacheWrite(_ recording: RecordingItem) {
+        libraryMutationCounter += 1
+        recordingRowFacts[recording.id] = LibraryLoader.rowFacts(for: recording, listing: nil)
+        noteOwnLibraryWrites([recording.waveformURL])
     }
 
     func clearRecordingSearch() {
@@ -1082,7 +1120,7 @@ final class AppViewModel: ObservableObject {
     }
 
     /// Whether the editors hold text not written to disk yet.
-    private var hasUnsavedEdits: Bool {
+    var hasUnsavedEdits: Bool {
         transcriptDirty || summaryDirty
     }
 
@@ -1168,7 +1206,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private enum LibraryOutcome {
+    enum LibraryOutcome {
         case success(String)
         case failure(String)
     }
@@ -1176,7 +1214,7 @@ final class AppViewModel: ObservableObject {
     /// The one place library and AI actions report how they went: the status
     /// bar, plus a dismissible error notice on failure. Never writes
     /// `workflowState` (a recording may be running).
-    private func reportLibraryOutcome(_ outcome: LibraryOutcome) {
+    func reportLibraryOutcome(_ outcome: LibraryOutcome) {
         switch outcome {
         case let .success(message):
             statusMessage = message
@@ -1246,7 +1284,13 @@ final class AppViewModel: ObservableObject {
     func showInFinder(_ recording: RecordingItem? = nil) {
         let target = recording ?? selectedRecording
         guard let target else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([target.audioURL])
+        // Without audio, reveal the transcript (or the metadata) instead.
+        var file: URL = target.audioURL
+        if !target.hasAudio {
+            let transcriptExists: Bool = FileManager.default.fileExists(atPath: target.transcriptURL.path)
+            file = transcriptExists ? target.transcriptURL : target.metadataURL
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
         statusMessage = "Showing \(target.displayName) in Finder"
     }
 
@@ -1255,12 +1299,6 @@ final class AppViewModel: ObservableObject {
         guard !items.isEmpty else { return }
         let current = selectedRecording.flatMap { selected in items.firstIndex(where: { $0.id == selected.id }) } ?? 0
         select(items[min(max(0, current + offset), items.count - 1)])
-    }
-
-    func checkForUpdates() {
-        if let url = URL(string: "https://github.com/mnuradli1/msr-mac-sound-recorder/releases") {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func persistWindowSize(_ size: CGSize) {
@@ -1391,6 +1429,7 @@ final class AppViewModel: ObservableObject {
                 stoppedByPolicy = true
                 break
             }
+            distribution.noteImportedFile(url)
             statusMessage = "Importing \(url.lastPathComponent)"
             do {
                 let duration = try await audioDuration(for: url)
@@ -1652,12 +1691,14 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
+            let resolvedExclusions = applyCaptureOptions(to: &manifest, recorder: recorder, newSession: true)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
             installCaptureFailureHandler(sessionID: manifest.id, segmentFileName: temporaryURL.lastPathComponent)
             try await recorder.start(source: source, outputURL: temporaryURL)
             var capturingManifest = manifest
+            recordAppliedExclusions(resolvedExclusions, recorder: recorder, into: &capturingManifest)
             capturingManifest.state = .capturing
             capturingManifest.microphoneFileName = recorder.captureArtifacts?.microphoneFileName
             capturingManifest.systemFileName = recorder.captureArtifacts?.systemFileName
@@ -1720,11 +1761,13 @@ final class AppViewModel: ObservableObject {
             )
             manifest.microphoneFileName = source == .system ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .microphone).lastPathComponent
             manifest.systemFileName = source == .microphone ? nil : DurableCaptureFiles.rawURL(for: temporaryURL, channel: .system).lastPathComponent
+            let resolvedExclusions = applyCaptureOptions(to: &manifest, recorder: recorder, newSession: false)
             try manifestStore().save(manifest)
             currentSessionManifest = manifest
             temporaryAudioURL = temporaryURL
             installCaptureFailureHandler(sessionID: manifest.id, segmentFileName: temporaryURL.lastPathComponent)
             try await recorder.start(source: source, outputURL: temporaryURL)
+            recordAppliedExclusions(resolvedExclusions, recorder: recorder, into: &manifest)
             manifest.state = .capturing
             manifest.microphoneFileName = recorder.captureArtifacts?.microphoneFileName
             manifest.systemFileName = recorder.captureArtifacts?.systemFileName
@@ -1858,7 +1901,14 @@ final class AppViewModel: ObservableObject {
                 finalTemporaryURL = onlySegment
             } else {
                 finalTemporaryURL = try makeFinalTemporaryAudioURL()
-                try await AudioTrackMixer.concatenateToSingleM4A(inputs: segmentURLs, outputURL: finalTemporaryURL)
+                let requestedQuality: RecordingQuality = currentSessionManifest?.effectiveRecordingQuality ?? settings.recordingQuality
+                let writtenQuality: RecordingQuality = try await AudioTrackMixer.concatenateToSingleM4A(
+                    inputs: segmentURLs, outputURL: finalTemporaryURL, quality: requestedQuality)
+                // A failed compact/voice encode fell back to standard: the
+                // manifest (saved below) records what was actually written.
+                if writtenQuality != requestedQuality {
+                    currentSessionManifest?.recordingQuality = writtenQuality
+                }
             }
             // The same decode yields the review waveform, cached next to the
             // recording below so its first selection needs no analysis.
@@ -1888,6 +1938,7 @@ final class AppViewModel: ObservableObject {
             let startedAt = finalizedClock.startedAt
             let activeDuration = finalizedClock.activeDuration(at: endedAt)
             let finalRecordingID = currentSessionManifest?.finalRecordingID
+            let excludedApplications = currentSessionManifest?.excludedApplications
             let recording = try await libraryLoader.run {
                 let recording = try recordingLibrary.finishRecording(
                     temporaryAudioURL: finalTemporaryURL,
@@ -1900,7 +1951,8 @@ final class AppViewModel: ObservableObject {
                     recoveryNote: nil,
                     segmentCount: max(1, segmentURLs.count),
                     confidenceReport: confidenceReport,
-                    recordingID: finalRecordingID
+                    recordingID: finalRecordingID,
+                    excludedApplications: excludedApplications
                 )
                 for segment in segmentURLs { DurableCaptureFiles.removeRawFiles(for: segment, source: source) }
                 if segmentURLs.count > 1 {
@@ -2137,6 +2189,8 @@ final class AppViewModel: ObservableObject {
     /// whole transcript, and is never merged into it.
     func transcribeSelectedRange() {
         guard let selectedRecording else { return }
+        // Before the confirmation: there is no audio to transcribe.
+        guard selectedRecording.hasAudio else { statusMessage = audioRemovedMessage(for: selectedRecording); return }
         let fullRange = trimStartSeconds <= 0.01 && trimEndSeconds >= selectedRecording.durationSeconds - 0.1
         let range = fullRange ? nil : AudioTrimRange(startSeconds: trimStartSeconds, endSeconds: trimEndSeconds)
         guard hasTranscript else {
@@ -2166,6 +2220,8 @@ final class AppViewModel: ObservableObject {
         rangeTranscriptionConfirmation = nil
         guard let recording = recordings.first(where: { $0.id == confirmation.recordingID })
             ?? (selectedRecording?.id == confirmation.recordingID ? selectedRecording : nil) else { return }
+        // The audio may have been removed while the confirmation was open.
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return }
         enqueueTranscription(recording: recording, replacingExistingTranscript: true, trimRange: confirmation.trimRange)
     }
 
@@ -2186,6 +2242,7 @@ final class AppViewModel: ObservableObject {
     /// and replacing the transcript when that job did or one exists now.
     @discardableResult
     private func requeue(recording: RecordingItem, from previous: TranscriptionJob?) -> Bool {
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return false }
         let hasExistingTranscript = !readTextIfExists(at: recording.transcriptURL)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
@@ -2238,6 +2295,7 @@ final class AppViewModel: ObservableObject {
 
     func jumpToTranscriptSegment(_ segment: TranscriptSegment) {
         guard let startTime = segment.startTime else { return }
+        if let selectedRecording, !selectedRecording.hasAudio { statusMessage = audioRemovedMessage(for: selectedRecording); return }
         if let selectedRecording, audioPlayer?.url != selectedRecording.audioURL {
             preparePlayback(for: selectedRecording)
         }
@@ -2489,6 +2547,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         guard let selectedRecording else { return }
+        guard selectedRecording.hasAudio else { statusMessage = audioRemovedMessage(for: selectedRecording); return }
         if audioPlayer?.url != selectedRecording.audioURL {
             preparePlayback(for: selectedRecording)
         }
@@ -2552,6 +2611,7 @@ final class AppViewModel: ObservableObject {
 
     func saveTrimmedCopy() async {
         guard let recording = selectedRecording else { return }
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Audio]
         panel.nameFieldStringValue = "\(recording.displayName).trimmed.m4a"
@@ -3082,6 +3142,7 @@ final class AppViewModel: ObservableObject {
         autoTitleRequested: Bool? = nil
     ) -> Bool {
         guard RecordingInteractionPolicy.canSelectHistory(during: workflowState) else { return false }
+        guard recording.hasAudio else { statusMessage = audioRemovedMessage(for: recording); return false }
         guard !hasPendingTranscriptionReadingDiskIfNeeded(for: recording.id) else {
             statusMessage = "Transcription already queued"
             return false
@@ -3237,6 +3298,12 @@ final class AppViewModel: ObservableObject {
             guard var job = nextRunnableQueuedJob() else { break }
 
             if await recoverPublishedJobIfPossible(&job) {
+                saveTranscriptionJob(job)
+                continue
+            }
+            // Its audio was removed ("Delete Audio, Keep Notes"): nothing to send.
+            if let recording = recordings.first(where: { $0.id == job.recordingID }), !recording.hasAudio {
+                job.markFailed(audioRemovedMessage(for: recording))
                 saveTranscriptionJob(job)
                 continue
             }
@@ -3514,7 +3581,7 @@ final class AppViewModel: ObservableObject {
 
     /// Recordings whose latest transcription failed and whose audio still
     /// exists, split by whether the provider may already have processed them.
-    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], possiblyProcessed: [RecordingItem], missingAudio: Int) {
+    private func failedTranscriptionCandidates() -> (recordings: [RecordingItem], possiblyProcessed: [RecordingItem], missingAudio: Int, audioRemoved: Int) {
         let failedJobs = jobsByRecordingID.values.filter { $0.status == .failed }
         let failedIDs = Set(failedJobs.map(\.recordingID))
         let processedIDs = Set(failedJobs.filter { job in
@@ -3523,8 +3590,11 @@ final class AppViewModel: ObservableObject {
         var ready: [RecordingItem] = []
         var processed: [RecordingItem] = []
         var missing = 0
+        var removed = 0
         for recording in recordings where failedIDs.contains(recording.id) {
-            if !FileManager.default.fileExists(atPath: recording.audioURL.path) {
+            if !recording.hasAudio {
+                removed += 1
+            } else if !FileManager.default.fileExists(atPath: recording.audioURL.path) {
                 missing += 1
             } else if processedIDs.contains(recording.id) {
                 processed.append(recording)
@@ -3535,7 +3605,7 @@ final class AppViewModel: ObservableObject {
         // Failed jobs of recordings no longer in the library count as missing audio.
         let listed = Set(recordings.map(\.id))
         missing += failedIDs.subtracting(listed).count
-        return (ready.sorted { $0.startedAt < $1.startedAt }, processed.sorted { $0.startedAt < $1.startedAt }, missing)
+        return (ready.sorted { $0.startedAt < $1.startedAt }, processed.sorted { $0.startedAt < $1.startedAt }, missing, removed)
     }
 
     var hasFailedTranscriptions: Bool {
@@ -3548,9 +3618,13 @@ final class AppViewModel: ObservableObject {
     func requestRetryAllFailedTranscriptions() {
         let candidates = failedTranscriptionCandidates()
         guard !candidates.recordings.isEmpty || !candidates.possiblyProcessed.isEmpty else {
-            statusMessage = candidates.missingAudio > 0
-                ? L("No failed transcription can be retried: the audio files are missing.")
-                : L("No failed transcriptions.")
+            if candidates.audioRemoved > 0, candidates.missingAudio == 0 {
+                statusMessage = L("No failed transcription can be retried: their audio was removed.")
+            } else {
+                statusMessage = candidates.missingAudio + candidates.audioRemoved > 0
+                    ? L("No failed transcription can be retried: the audio files are missing.")
+                    : L("No failed transcriptions.")
+            }
             return
         }
         retryAllFailedConfirmation = RetryAllFailedSummary(
@@ -3559,7 +3633,8 @@ final class AppViewModel: ObservableObject {
             skippedWithoutAudio: candidates.missingAudio,
             providerName: settings.provider.displayName,
             possiblyProcessedIDs: candidates.possiblyProcessed.map(\.id),
-            possiblyProcessedSeconds: candidates.possiblyProcessed.reduce(0) { $0 + $1.durationSeconds }
+            possiblyProcessedSeconds: candidates.possiblyProcessed.reduce(0) { $0 + $1.durationSeconds },
+            skippedAudioRemoved: candidates.audioRemoved
         )
     }
 
@@ -3587,6 +3662,13 @@ final class AppViewModel: ObservableObject {
         if summary.skippedWithoutAudio > 0 {
             text += " " + L("%d without audio will be skipped.", summary.skippedWithoutAudio)
         }
+        if summary.skippedAudioRemoved == 1 {
+            let skipped: String = L("1 whose audio was removed will be skipped.")
+            text += " " + skipped
+        } else if summary.skippedAudioRemoved > 1 {
+            let skipped: String = L("%d whose audio was removed will be skipped.", summary.skippedAudioRemoved)
+            text += " " + skipped
+        }
         return text
     }
 
@@ -3609,6 +3691,7 @@ final class AppViewModel: ObservableObject {
         for id in summary.selectedIDs {
             guard let recording = recordings.first(where: { $0.id == id }),
                   let failed = job(for: id), failed.status == .failed,
+                  recording.hasAudio,
                   FileManager.default.fileExists(atPath: recording.audioURL.path) else { continue }
             if requeue(recording: recording, from: failed) {
                 queued += 1
@@ -3798,9 +3881,29 @@ final class AppViewModel: ObservableObject {
 
     /// Launch: jobs left `.running` by a previous run are marked interrupted
     /// (in memory and on disk). `transcriptionJobs` was just loaded.
-    private func markInterruptedTranscriptionJobs() {
+    func markInterruptedTranscriptionJobs() {
         var jobs = transcriptionJobs
         var changed = false
+        // Unfinished jobs of recordings whose audio was removed (an audio
+        // removal finished at this launch, an older version's queue) can never
+        // run or be retried: dropped instead of failing as "interrupted after
+        // upload" with a Retry that cannot work. A job whose transcript was
+        // already received (`transcriptContentSHA256`) stays: the queue
+        // publishes it from disk without the audio or the provider.
+        let audioRemovedIDs = Set(recordings.filter { !$0.hasAudio }.map(\.id))
+        let stale: [UUID] = jobs
+            .filter { job in
+                audioRemovedIDs.contains(job.recordingID)
+                    && job.status != .completed
+                    && job.transcriptContentSHA256 == nil
+            }
+            .map(\.recordingID)
+        if !stale.isEmpty {
+            let staleIDs = Set(stale)
+            jobs.removeAll { staleIDs.contains($0.recordingID) }
+            changed = true
+            dropTranscriptionJobs(of: Array(staleIDs))
+        }
         for index in jobs.indices where jobs[index].status == .running {
             jobs[index].markInterruptedIfRunning()
             try? transcriptionJobStore().save(jobs[index])
@@ -3873,7 +3976,14 @@ final class AppViewModel: ObservableObject {
     }
 
     /// `hasPendingTranscription(for:)` with the disk fallback, for actions.
-    private func hasPendingTranscriptionReadingDiskIfNeeded(for recordingID: UUID) -> Bool {
+    /// `hasPendingTranscriptionReadingDiskIfNeeded` from the loaded jobs only (render paths).
+    func hasPendingTranscriptionInMemory(for recordingID: UUID) -> Bool {
+        if publishingRecordingID == recordingID { return true }
+        guard let job = job(for: recordingID) else { return false }
+        return job.status == .queued || job.status == .running
+    }
+
+    func hasPendingTranscriptionReadingDiskIfNeeded(for recordingID: UUID) -> Bool {
         if publishingRecordingID == recordingID { return true }
         guard let job = jobReadingDiskIfNeeded(for: recordingID) else { return false }
         return job.status == .queued || job.status == .running
@@ -3974,7 +4084,7 @@ final class AppViewModel: ObservableObject {
         TranscriptionJobStore(folderURL: recordingsFolderURL)
     }
 
-    private func library() -> any RecordingLibraryServing {
+    func library() -> any RecordingLibraryServing {
         libraryFactory(recordingsFolderURL)
     }
 
@@ -4018,7 +4128,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private func loadSelectedSidecars() {
+    func loadSelectedSidecars() {
         guard let selectedRecording else {
             setEditorText(transcript: "", summary: "", for: nil)
             transcriptSegments = []
@@ -4059,7 +4169,7 @@ final class AppViewModel: ObservableObject {
         waveformTask = Task { [weak self] in
             guard let result = await Self.reviewWaveform(for: waveformRecording, library: recordingLibrary, analyzer: analyzer),
                   let self else { return }
-            if result.stored { self.noteOwnLibraryWrites([waveformRecording.waveformURL]) }
+            if result.stored { self.noteWaveformStored(for: waveformRecording) }
             if !Task.isCancelled, self.selectedRecording?.id == targetID {
                 self.playback.reviewWaveform = result.samples
             }
@@ -4080,6 +4190,7 @@ final class AppViewModel: ObservableObject {
         library: any RecordingLibraryServing,
         analyzer: WaveformAnalyzer
     ) async -> (samples: [Float], stored: Bool)? {
+        guard recording.hasAudio else { return ([], false) }
         let buckets = WaveformAnalyzer.defaultBucketCount
         if let cached = library.loadWaveformCache(for: recording, bucketCount: buckets) {
             return (cached, false)
@@ -4119,6 +4230,7 @@ final class AppViewModel: ObservableObject {
     /// Re-indexes `recording` (metadata, and its transcript and summary read
     /// again) off the main actor, then re-runs an active query.
     private func refreshSearchDocument(for recording: RecordingItem) {
+        notesSyncRecordingChanged(recording)
         let indexer = searchIndexer
         Task { [weak self] in
             await indexer.refresh(recording)
@@ -4208,8 +4320,13 @@ final class AppViewModel: ObservableObject {
         return String(format: "%02d:%02d", minutes, seconds)
     }
 
-    private func preparePlayback(for recording: RecordingItem) {
+    func preparePlayback(for recording: RecordingItem) {
         stopPlayback()
+        guard recording.hasAudio else {
+            audioPlayer = nil
+            playback.playbackDuration = 0
+            return
+        }
         do {
             let player = try AVAudioPlayer(contentsOf: recording.audioURL)
             player.volume = playbackMuted ? 0 : 1

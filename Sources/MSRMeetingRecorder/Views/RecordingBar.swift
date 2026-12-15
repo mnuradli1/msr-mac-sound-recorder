@@ -50,7 +50,8 @@ struct RecordingBar: View {
             live: viewModel.live,
             meterSource: viewModel.meterSource,
             isRecording: viewModel.isRecording,
-            showStatus: showStatus
+            showStatus: showStatus,
+            systemExclusionNote: viewModel.systemAudioExclusionSummary
         )
     }
 
@@ -117,6 +118,8 @@ private struct RecordingMeters: View {
     let meterSource: AudioSource
     let isRecording: Bool
     let showStatus: Bool
+    /// "System audio excluded: Music, Slack" (1.5), appended to the System meter tooltip.
+    var systemExclusionNote: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -132,7 +135,8 @@ private struct RecordingMeters: View {
                 level: live.systemLevel,
                 isSelected: meterSource != .microphone,
                 isActive: isRecording && meterSource != .microphone,
-                showStatus: showStatus
+                showStatus: showStatus,
+                note: systemExclusionNote
             )
         }
         .fixedSize()
@@ -166,6 +170,8 @@ struct SignalMeterView: View {
     let isSelected: Bool
     let isActive: Bool
     var showStatus = true
+    /// Extra tooltip line (already localized), e.g. the excluded apps.
+    var note: String? = nil
 
     private let meterWidth: CGFloat = 96
 
@@ -197,7 +203,12 @@ struct SignalMeterView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(LocalizedStringKey(kind == .microphone ? "Mic" : "System")))
         .accessibilityValue(Text(LocalizedStringKey(statusText)))
-        .help(Text(LocalizedStringKey(statusText)))
+        .help(helpText)
+    }
+
+    private var helpText: Text {
+        guard let note, !note.isEmpty else { return Text(LocalizedStringKey(statusText)) }
+        return Text(LocalizedStringKey(statusText)) + Text(verbatim: "\n" + note)
     }
 
     private var track: some View {

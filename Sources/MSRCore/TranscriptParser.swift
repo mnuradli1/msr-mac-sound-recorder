@@ -153,7 +153,7 @@ extension TranscriptParser {
     /// The label of a block's first line when it is `Label:` (optionally after a
     /// `[hh:mm:ss]` timestamp) and the label looks like a name: at most four
     /// words, at most 40 characters, no sentence punctuation.
-    private static func speakerLabel(_ line: String) -> String? {
+    static func speakerLabel(_ line: String) -> String? {
         var value = line.trimmingCharacters(in: .whitespacesAndNewlines)
         _ = consumeTimestamp(from: &value)
         guard value.hasSuffix(":") else { return nil }

@@ -97,7 +97,9 @@ struct LiveStateAndLoaderTests {
         // An import is a library outcome: it never writes the session state (1.4B).
         #expect(model.workflowState == .ready)
         #expect(model.statusMessage.hasPrefix("Imported"))
-        #expect(model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: fixture.folder))
+        // Selecting the import stores its waveform cache asynchronously; the
+        // own write must be absorbed into the snapshot once it lands.
+        #expect(await snapshotSettles(model, folder: fixture.folder))
     }
 
     @Test func aLoadThatReadBeforeARenameDoesNotPutTheOldTitleBack() async throws {
@@ -121,7 +123,8 @@ struct LiveStateAndLoaderTests {
         // The stale result was discarded and the load re-run.
         #expect(model.recordings.map(\.displayName) == ["After"])
         #expect(model.selectedRecording?.displayName == "After")
-        #expect(model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: fixture.folder))
+        // `select` stores the waveform cache asynchronously (own write, absorbed when it lands).
+        #expect(await snapshotSettles(model, folder: fixture.folder))
     }
 
     @Test func anIdleOnlyLoadSupersedingARequiredOneStillAppliesWhileBusy() async throws {
@@ -283,6 +286,18 @@ private final class Gate: @unchecked Sendable {
     }
 
     func release() { semaphore.signal() }
+}
+
+/// Waits (bounded, 5 s) until the model's folder snapshot equals the folder on
+/// disk: an asynchronous own write (the waveform cache stored after `select`)
+/// may land after the step under test.
+@MainActor
+private func snapshotSettles(_ model: AppViewModel, folder: URL) async -> Bool {
+    for _ in 0..<250 {
+        if model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: folder) { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return model.libraryFolderSnapshot == LibraryFolderSnapshot.capture(folderURL: folder)
 }
 
 @MainActor

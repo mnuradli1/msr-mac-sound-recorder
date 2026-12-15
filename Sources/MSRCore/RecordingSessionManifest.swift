@@ -21,6 +21,10 @@ public struct RecordingSessionManifest: Codable, Equatable, Identifiable, Sendab
     public var systemFileName: String?
     public var finalizationProgress: Double?
     public var recoveryNote: String?
+    /// Quality the session encodes with; `nil` (sessions from before 1.5) means `.standard`.
+    public var recordingQuality: RecordingQuality?
+    /// Names of the apps excluded from system audio in any segment of this session.
+    public var excludedApplications: [String]?
 
     public init(
         schemaVersion: Int = 2,
@@ -38,7 +42,9 @@ public struct RecordingSessionManifest: Codable, Equatable, Identifiable, Sendab
         microphoneFileName: String? = nil,
         systemFileName: String? = nil,
         finalizationProgress: Double? = nil,
-        recoveryNote: String? = nil
+        recoveryNote: String? = nil,
+        recordingQuality: RecordingQuality? = nil,
+        excludedApplications: [String]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -56,7 +62,12 @@ public struct RecordingSessionManifest: Codable, Equatable, Identifiable, Sendab
         self.systemFileName = systemFileName
         self.finalizationProgress = finalizationProgress
         self.recoveryNote = recoveryNote
+        self.recordingQuality = recordingQuality
+        self.excludedApplications = excludedApplications
     }
+
+    /// The quality to encode (and recover) this session with.
+    public var effectiveRecordingQuality: RecordingQuality { recordingQuality ?? .standard }
 
     public var allSegments: [RecordingSessionSegment] {
         completedSegments + [activeSegment].compactMap { $0 }
@@ -90,6 +101,8 @@ public struct RecordingSessionManifest: Codable, Equatable, Identifiable, Sendab
         case schemaVersion, id, state, finalRecordingID, source, requestedName, startedAt, updatedAt
         case accumulatedActiveDuration, completedSegments, activeSegment, pauseReason
         case microphoneFileName, systemFileName, finalizationProgress, recoveryNote
+        case recordingQuality
+        case excludedApplications
     }
 
     public init(from decoder: Decoder) throws {
@@ -110,6 +123,8 @@ public struct RecordingSessionManifest: Codable, Equatable, Identifiable, Sendab
         systemFileName = try c.decodeIfPresent(String.self, forKey: .systemFileName)
         finalizationProgress = try c.decodeIfPresent(Double.self, forKey: .finalizationProgress)
         recoveryNote = try c.decodeIfPresent(String.self, forKey: .recoveryNote)
+        recordingQuality = (try? c.decodeIfPresent(RecordingQuality.self, forKey: .recordingQuality)) ?? nil
+        excludedApplications = (try? c.decodeIfPresent([String].self, forKey: .excludedApplications)) ?? nil
     }
 }
 

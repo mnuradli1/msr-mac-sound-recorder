@@ -23,6 +23,9 @@ esac
 
 rm -rf "$FOLDER"
 mkdir -p "$FOLDER"
+# Sentinel: scenario and snapshot runs refuse any folder without it
+# (AutomatedRunGuard), so they can never edit a real library.
+touch "$FOLDER/.msr-fixture"
 
 now=$(date +%s)
 midnight=$(date -j -f "%Y-%m-%d %H:%M:%S" "$(date +%Y-%m-%d) 00:00:00" +%s)

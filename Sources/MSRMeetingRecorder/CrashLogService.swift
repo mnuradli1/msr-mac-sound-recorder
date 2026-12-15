@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MSRCore
 
 private func msrUncaughtExceptionHandler(_ exception: NSException) {
     CrashLogService.recordException(exception)
@@ -27,8 +28,7 @@ enum CrashLogService {
     }
 
     private static func write(title: String, details: String) {
-        let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/MSR", isDirectory: true)
+        let folder = logFolder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let formatter = ISO8601DateFormatter()
         let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -39,22 +39,19 @@ enum CrashLogService {
         rotate()
     }
 
+    /// The same rules the diagnostics bundle re-applies (`DiagnosticsRedactor`).
     private static func sanitized(_ value: String) -> String {
-        let patterns = [
-            #"(?i)bearer\s+[a-z0-9._~+/=-]+"#,
-            #"(?i)(api[_ -]?key|token|xi-api-key)\s*[:=]\s*[^\s,;]+"#,
-            #"\bsk[-_][A-Za-z0-9_-]{8,}\b"#
-        ]
-        return patterns.reduce(value) { partial, pattern in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return partial }
-            let range = NSRange(partial.startIndex..., in: partial)
-            return regex.stringByReplacingMatches(in: partial, range: range, withTemplate: "[REDACTED]")
-        }
+        DiagnosticsRedactor.redactSecrets(value)
+    }
+
+    /// Where crash logs are kept (`~/Library/Logs/MSR`).
+    static var logFolder: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/MSR", isDirectory: true)
     }
 
     private static func rotate() {
-        let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/MSR", isDirectory: true)
+        let folder = logFolder
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: [.contentModificationDateKey],
@@ -78,6 +75,7 @@ final class MSRApplicationDelegate: NSObject, NSApplicationDelegate {
     var isFinalizingBeforeQuit = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        Self.refuseUnsafeScriptedRun()
         CrashLogService.install()
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
@@ -86,5 +84,19 @@ final class MSRApplicationDelegate: NSObject, NSApplicationDelegate {
             existing.activate(options: [.activateAllWindows])
             NSApp.terminate(nil)
         }
+    }
+
+    /// Scenario and snapshot runs edit, rename and delete recordings: they
+    /// exit before anything (library load, journal replay, crash log) runs
+    /// unless `MSR_RECORDINGS_FOLDER` is a fixture folder (`AutomatedRunGuard`).
+    private static func refuseUnsafeScriptedRun() {
+        let decision = AutomatedRunGuard.evaluate(
+            environment: ProcessInfo.processInfo.environment,
+            defaultFolder: AutomatedRunGuard.defaultRecordingsFolder,
+            sentinelExists: { FileManager.default.fileExists(atPath: $0.path) }
+        )
+        guard case let .refused(reason) = decision else { return }
+        FileHandle.standardError.write(Data("MSR: refusing scripted run: \(reason)\n".utf8))
+        exit(3)
     }
 }

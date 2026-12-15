@@ -460,10 +460,10 @@ final class UIWalkthrough {
         let detail: String
     }
 
-    private static let settingsTitle = "MSR Settings"
+    static let settingsTitle = "MSR Settings"
 
-    private let viewModel: AppViewModel
-    private let ax = AXDriver()
+    let viewModel: AppViewModel
+    let ax = AXDriver()
     private var passed = 0
     private var failed = 0
     private var skipped = 0
@@ -534,11 +534,11 @@ final class UIWalkthrough {
         exit(0)
     }
 
-    private func mainWindow() -> NSWindow? {
+    func mainWindow() -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.title != Self.settingsTitle }
     }
 
-    private func settingsWindow() -> NSWindow? {
+    func settingsWindow() -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.title == Self.settingsTitle }
     }
 
@@ -575,6 +575,12 @@ final class UIWalkthrough {
         await step("12-quick-recorder") { try await self.quickRecorder(window: window) }
         await step("13-onboarding") { try await self.onboarding() }
         await step("13b-onboarding-escape") { try await self.onboardingEscape() }
+        await step("14-diagnostics-and-update") { try await self.diagnosticsAndUpdate() }
+        await step("15-find-and-highlight") { try await self.findAndHighlight() }
+        await step("17-capture-settings") { try await self.captureSettings() }
+        await step("18-notes-folder") { try await NotesFolderWalkthroughStep.run(viewModel: self.viewModel) }
+        // 16-storage stays last: it removes the audio of a fixture recording.
+        await step("16-storage") { try await self.storageManagement() }
     }
 
     private func sidebarSelection() async throws -> String {
@@ -755,13 +761,13 @@ final class UIWalkthrough {
         return window!
     }
 
-    private func closeSettings(_ window: NSWindow) async throws {
+    func closeSettings(_ window: NSWindow) async throws {
         window.performClose(nil)
         try check(await ax.waitUntil(timeout: 2) { !window.isVisible }, "settings window did not close")
     }
 
     /// The pop-up button of a Picker whose identifier may sit on the button or a wrapper.
-    private func popUpButton(identifier: String, window: String) async throws -> AXNode {
+    func popUpButton(identifier: String, window: String) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         if control.role == kAXPopUpButtonRole { return control }
@@ -1288,6 +1294,7 @@ final class UIWalkthrough {
         viewModel.settings.autoTranscribe = false
         defer {
             viewModel.settings.autoTranscribe = savedAutoTranscribe
+            viewModel.quickRecorder?.closesOnFocusLoss = true
             viewModel.hideQuickRecorder()
             // Bring the main window back without activating the app.
             window.makeKeyAndOrderFront(nil)
@@ -1299,6 +1306,9 @@ final class UIWalkthrough {
         try check(await ax.waitUntil(timeout: 2) { self.mainWindow() == nil }, "main window still visible after orderOut")
         viewModel.showQuickRecorder()
         let controller = try require(viewModel.quickRecorder, "no quick recorder controller after showQuickRecorder()")
+        // Another app taking focus must not close the panel mid-step (see
+        // `closesOnFocusLoss`); the explicit close is checked at the end.
+        controller.closesOnFocusLoss = false
         try check(await ax.waitUntil(timeout: 2) { controller.isQuickRecorderShown }, "quick recorder panel did not open")
 
         let panelTitle = QuickRecorderController.panelTitle
@@ -1338,7 +1348,8 @@ final class UIWalkthrough {
             menuTitle = "'\(controller.statusItemTitle.trimmingCharacters(in: .whitespaces))'"
         }
 
-        let stop = try require(await ax.find(recordQuery, window: axWindow), "msr.quick.record missing while recording")
+        let stop = try require(await ax.waitFor(recordQuery, window: axWindow, timeout: 2),
+                               "msr.quick.record missing while recording (panel shown: \(controller.isQuickRecorderShown), last close: '\(controller.lastHideReason)')")
         try check(await ax.press(stop), "AXPress on the panel's Stop Recording failed")
         try check(await ax.waitUntil(timeout: 20) {
             !self.viewModel.isRecording && self.viewModel.recordings.contains { !existing.contains($0.id) }
@@ -1347,7 +1358,7 @@ final class UIWalkthrough {
         try check(FileManager.default.fileExists(atPath: recording.audioURL.path), "new recording has no audio file on disk")
         var startQuery = recordQuery
         startQuery.exactText = "Record"
-        try check(await ax.waitFor(startQuery, window: axWindow, timeout: 3) != nil, "panel button did not return to 'Record'")
+        try check(await ax.waitFor(startQuery, window: axWindow, timeout: 3) != nil, "panel button did not return to 'Record' (panel shown: \(controller.isQuickRecorderShown), last close: '\(controller.lastHideReason)')")
         if controller.isStatusItemInserted {
             try check(await ax.waitUntil(timeout: 2) { controller.statusItemTitle.isEmpty },
                       "menu-bar item still shows '\(controller.statusItemTitle)' after stopping")
@@ -1355,7 +1366,8 @@ final class UIWalkthrough {
         viewModel.hideQuickRecorder()
         try check(!controller.isQuickRecorderShown, "panel still shown after hideQuickRecorder()")
         let lookup = axWindow == nil ? "found across all AX windows" : "AX window '\(panelTitle)'"
-        return "main window hidden; panel (\(lookup)) '\(startLabel)' → isRecording, label 'Stop Recording', source locked, menu bar \(menuTitle); stop → new recording '\(recording.displayName.prefix(30))' on disk; panel closed"
+        let ignored = controller.ignoredFocusLosses == 0 ? "" : "; \(controller.ignoredFocusLosses) focus loss(es) to other apps ignored"
+        return "main window hidden; panel (\(lookup)) '\(startLabel)' → isRecording, label 'Stop Recording', source locked, menu bar \(menuTitle); stop → new recording '\(recording.displayName.prefix(30))' on disk; panel closed\(ignored)"
     }
 
     // MARK: Onboarding
@@ -1498,7 +1510,7 @@ final class UIWalkthrough {
 
     // MARK: Helpers
 
-    private func select(_ recording: RecordingItem) async throws -> String {
+    func select(_ recording: RecordingItem) async throws -> String {
         let identifier = "msr.sidebar.row.\(recording.id.uuidString)"
         let row = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), timeout: 3),
                               "sidebar row \(identifier) not in AX tree")
@@ -1507,7 +1519,7 @@ final class UIWalkthrough {
     }
 
     /// The segment labelled `label` inside the segmented control `identifier`.
-    private func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
+    func segment(in identifier: String, label: String, window: String? = nil) async throws -> AXNode {
         let control = try require(await ax.waitFor(AXDriver.Query(identifier: identifier), window: window, timeout: 3),
                                   "\(identifier) not in AX tree")
         let nodes = await ax.snapshot(window: window)
@@ -1581,11 +1593,11 @@ final class UIWalkthrough {
         }
     }
 
-    private func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
+    func check(_ condition: Bool, _ detail: @autoclosure () -> String) throws {
         if !condition { throw StepFailure(detail: detail()) }
     }
 
-    private func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
+    func require<T>(_ value: T?, _ detail: @autoclosure () -> String) throws -> T {
         guard let value else { throw StepFailure(detail: detail()) }
         return value
     }

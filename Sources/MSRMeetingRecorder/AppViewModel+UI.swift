@@ -104,11 +104,13 @@ extension AppViewModel {
     // MARK: Detail
 
     func recordingSubtitleParts(_ recording: RecordingItem) -> [String] {
-        [
+        var parts = [
             sourceLabel(for: recording),
             formatClock(recording.durationSeconds),
             recording.startedAt.formatted(date: .abbreviated, time: .shortened)
         ]
+        if let size = recordingSizeText(for: recording) { parts.append(size) }
+        return parts
     }
 
     /// True while the selected recording's primary action is running or waiting.
@@ -223,12 +225,17 @@ struct RecordingRowFacts: Equatable {
     /// Single source of truth for row badges, so new artifacts (e.g. an
     /// auto-generated title) only need a new `RecordingBadge` case here.
     let badges: [RecordingBadge]
+    /// Audio and total bytes on disk, from the load's folder listing.
+    let storage: RecordingStorageFacts
 
-    init(recording: RecordingItem, hasTranscript: Bool, hasSummary: Bool) {
+    init(recording: RecordingItem, hasTranscript: Bool, hasSummary: Bool, storage: RecordingStorageFacts = .zero) {
         self.hasTranscript = hasTranscript
         self.hasSummary = hasSummary
+        self.storage = storage
         var badges: [RecordingBadge] = []
-        if recording.metadata.confidenceReport?.hasWarnings == true { badges.append(.warning) }
+        // The recording check describes the audio; without audio it no longer applies.
+        if recording.hasAudio, recording.metadata.confidenceReport?.hasWarnings == true { badges.append(.warning) }
+        if !recording.hasAudio { badges.append(.noAudio) }
         if hasTranscript { badges.append(.transcript) }
         if hasSummary { badges.append(.summary) }
         if recording.isRecovered { badges.append(.recovered) }

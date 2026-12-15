@@ -16,6 +16,7 @@ struct ContentView: View {
             notices
             mainArea
             StatusBar(viewModel: viewModel)
+                .modifier(StorageModals(viewModel: viewModel, storage: viewModel.storage))
         }
         .frame(minWidth: 980, minHeight: 640)
         // The transparent 28 pt title bar (traffic lights + native window title)
@@ -121,11 +122,7 @@ struct ContentView: View {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 
     /// Session and recovery notices first (one at a time), then library and
@@ -140,6 +137,8 @@ struct ContentView: View {
             if let notice = viewModel.activityNotice {
                 activityBanner(notice)
             }
+            UpdateNoticeBanner(controller: viewModel.distribution)
+            AudioRetentionNoticeBanner(viewModel: viewModel, storage: viewModel.storage)
         }
     }
 

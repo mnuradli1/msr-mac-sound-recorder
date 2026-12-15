@@ -40,11 +40,9 @@ struct MSRMeetingRecorderApp: App {
                 }
                 .keyboardShortcut("f", modifiers: [.command])
 
-                Button("Clear Search") {
-                    NotificationCenter.default.post(name: .clearRecordingSearch, object: nil)
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(!viewModel.isSearchingRecordings)
+                // Clear Search / Close Find Bar (Esc), Find in Transcript… (⇧⌘F),
+                // Find and Replace… (⌥⌘F), Find Next/Previous Match (⌘G / ⇧⌘G).
+                TranscriptFindCommands(viewModel: viewModel, find: viewModel.transcriptFind)
 
                 Divider()
 
@@ -68,12 +66,12 @@ struct MSRMeetingRecorderApp: App {
                     Task { await viewModel.transcribeSelected() }
                 }
                 .keyboardShortcut("t", modifiers: [.command])
-                .disabled(!viewModel.canRunPrimaryAction)
+                .disabled(!viewModel.canTranscribeSelection)
 
                 Button("Re-transcribe") {
                     Task { await viewModel.retranscribeSelected() }
                 }
-                .disabled(!viewModel.hasTranscript || !viewModel.canRunPrimaryAction)
+                .disabled(!viewModel.hasTranscript || !viewModel.canTranscribeSelection)
 
                 Button("Retry All Failed Transcriptions…") {
                     viewModel.requestRetryAllFailedTranscriptions()
@@ -109,6 +107,9 @@ struct MSRMeetingRecorderApp: App {
                     .keyboardShortcut("s", modifiers: [.command])
                     .disabled(viewModel.selectedRecording == nil)
 
+                Button("Save Notes to Folder") { viewModel.saveSelectedNotesToFolder() }
+                    .disabled(!viewModel.canSaveNotesToFolder)
+
                 Button("Export…") {
                     viewModel.selectedDetailTab = .export
                     viewModel.exportSelected()
@@ -143,6 +144,9 @@ struct MSRMeetingRecorderApp: App {
 
                 Divider()
 
+                Button("Delete Audio, Keep Notes…") { viewModel.requestDeleteAudio() }
+                    .disabled(!viewModel.canDeleteAudioOfSelection)
+
                 Button("Delete Recording…") {
                     // ⌘⌫ means "delete to line start" while editing text; keep
                     // that behavior for the keystroke instead of deleting the
@@ -159,7 +163,8 @@ struct MSRMeetingRecorderApp: App {
             }
 
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { viewModel.checkForUpdates() }
+                Button("Check for Updates…") { viewModel.checkForUpdatesFromMenu() }
+                Button("Export Diagnostics…") { viewModel.exportDiagnosticsWithSavePanel() }
             }
         }
 
@@ -184,11 +189,7 @@ struct MSRMeetingRecorderApp: App {
     }
 
     private var preferredLocale: Locale {
-        switch viewModel.settings.language {
-        case .system: .current
-        case .english: Locale(identifier: "en")
-        case .indonesian: Locale(identifier: "id")
-        }
+        viewModel.settings.language.locale
     }
 }
 
@@ -293,10 +294,16 @@ extension MSRApplicationDelegate {
         if viewModel.transcriptionUploadInFlight, !Self.isAutomatedRun, !Self.confirmQuitDuringTranscription(viewModel) {
             return .terminateCancel
         }
-        guard viewModel.needsFinalizeBeforeQuit else { return .terminateNow }
+        // Unsaved editor text and debounced note-folder writes (#13) are
+        // written now; the quit waits for them at most ~2 s.
+        let notesPending = viewModel.prepareNotesForQuit()
+        guard viewModel.needsFinalizeBeforeQuit || notesPending else { return .terminateNow }
         isFinalizingBeforeQuit = true
         Task { @MainActor in
             await viewModel.finalizeBeforeQuit()
+            // Finalizing may have changed notes again (a saved recording).
+            _ = viewModel.prepareNotesForQuit()
+            await viewModel.finishNotesBeforeQuit()
             self.isFinalizingBeforeQuit = false
             NSApp.reply(toApplicationShouldTerminate: true)
         }

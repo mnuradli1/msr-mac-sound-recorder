@@ -12,6 +12,14 @@ struct ReviewTab: View {
     private let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     var body: some View {
+        if let recording = viewModel.selectedRecording, !recording.hasAudio {
+            AudioRemovedPanel(viewModel: viewModel, recording: recording)
+        } else {
+            reviewContent
+        }
+    }
+
+    private var reviewContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(spacing: 0) {
@@ -168,6 +176,48 @@ struct ReviewTab: View {
         }
         .padding(14)
         .cardBackground()
+    }
+}
+
+/// Review tab of a recording whose audio was removed ("Delete Audio, Keep
+/// Notes"): says so, and points to the notes that are kept.
+struct AudioRemovedPanel: View {
+    @ObservedObject var viewModel: AppViewModel
+    let recording: RecordingItem
+
+    var body: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "speaker.slash")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No audio")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(verbatim: viewModel.audioRemovedMessage(for: recording))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("msr.review.audioRemoved")
+                    Text("Playback, trimming and transcription need the audio. Export still works.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open Notes") { viewModel.selectedDetailTab = .notes }
+                        .controlSize(.small)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("msr.review.openNotes")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardBackground()
+            .padding(.horizontal, Theme.gutter)
+            .padding(.bottom, 20)
+        }
     }
 }
 
