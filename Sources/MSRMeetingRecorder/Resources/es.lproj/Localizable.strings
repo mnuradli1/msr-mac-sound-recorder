@@ -389,6 +389,8 @@
 "Transcribing · %@" = "Transcribiendo · %@";
 "Paused: billing problem" = "En pausa: problema de facturación";
 "Resume queue" = "Reanudar cola";
+"Resume transcription" = "Reanudar transcripción";
+"After fixing billing, press Resume transcription." = "Tras resolver la facturación, pulsa Reanudar transcripción.";
 "Run the paused transcriptions again after fixing billing" = "Vuelve a ejecutar las transcripciones en pausa tras resolver la facturación";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs ha rechazado la solicitud por un problema de facturación (factura impagada o cuota agotada). Resuelve la facturación en tu cuenta de ElevenLabs y vuelve a intentarlo.";
 

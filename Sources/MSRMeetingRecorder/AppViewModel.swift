@@ -537,6 +537,9 @@ final class AppViewModel: ObservableObject {
     var primaryActionTitle: String {
         switch primaryAction {
         case .transcribe:
+            if selectedRecordingIsPausedForBilling {
+                return "Resume transcription"
+            }
             if selectedTranscriptionJob?.status == .queued {
                 return "Queued"
             }
@@ -572,10 +575,19 @@ final class AppViewModel: ObservableObject {
 
     var canRunPrimaryAction: Bool {
         guard let selectedRecording, canSelectHistory else { return false }
+        // A job held by a billing pause is not in flight: the button resumes it.
+        if selectedRecordingIsPausedForBilling { return true }
         // A summary in flight for this recording blocks Summarize and
         // (re-)transcribing it, which would make that summary stale.
         return !hasPendingTranscription(for: selectedRecording.id)
             && !summarizingRecordingIDs.contains(selectedRecording.id)
+    }
+
+    /// The selected recording's job is queued but held by a billing pause of
+    /// its provider: nothing runs until the pause is lifted.
+    var selectedRecordingIsPausedForBilling: Bool {
+        guard let selectedRecording, let job = job(for: selectedRecording.id) else { return false }
+        return isPausedForBilling(job)
     }
 
     var activeTranscriptionJob: TranscriptionJob? {
@@ -2170,6 +2182,11 @@ final class AppViewModel: ObservableObject {
     func runPrimaryAction() async {
         switch primaryAction {
         case .transcribe:
+            // Queued behind a billing pause: the button resumes the queue.
+            if selectedRecordingIsPausedForBilling {
+                resumeTranscriptionQueue()
+                return
+            }
             await transcribeSelected(replacingExistingTranscript: false)
         case .summarize:
             await summarizeSelected()
@@ -3176,6 +3193,12 @@ final class AppViewModel: ObservableObject {
             noteOwnJobWrite(job)
             upsertTranscriptionJob(job)
             statusMessage = replacingExistingTranscript ? "Re-transcription queued" : "Transcription queued"
+            // Transcribe/Retry pressed by the user says "billing is fixed, try
+            // again": lift the provider's pause so this job runs now. Another
+            // billing failure pauses the queue again. Automatic jobs stay held.
+            if origin == .manual, billingPausedProviders.contains(provider) {
+                liftBillingPause(provider)
+            }
             processTranscriptionQueueIfNeeded()
             return true
         } catch {
@@ -3570,6 +3593,25 @@ final class AppViewModel: ObservableObject {
         billingNotice = nil
     }
 
+    /// Snapshot runs only (`MSR_UI_SNAPSHOT_BILLING_PAUSE=1`): shows the
+    /// selected recording as queued behind a billing pause. In memory only:
+    /// no job file is written, nothing is persisted and the queue is not run.
+    func applyBillingPauseSnapshotOverride() {
+        guard let selectedRecording else { return }
+        let provider: AIProvider = settings.provider
+        let job = TranscriptionJob.queue(
+            recordingID: selectedRecording.id,
+            recordingName: selectedRecording.displayName,
+            audioFileName: selectedRecording.audioURL.lastPathComponent,
+            provider: provider
+        )
+        var jobs: [TranscriptionJob] = transcriptionJobs.filter { $0.recordingID != selectedRecording.id }
+        jobs.insert(job, at: 0)
+        setTranscriptionJobs(jobs)
+        billingPausedProviders.insert(provider)
+        billingNotice = L(TranscriptionErrorMessage.billingMessage)
+    }
+
     /// "Waiting for network · retrying at 14:05".
     func waitingForRetryText(retryAt: Date) -> String {
         let formatter = DateFormatter()
@@ -3932,7 +3974,7 @@ final class AppViewModel: ObservableObject {
     private func upsertTranscriptionJob(_ saved: TranscriptionJob) {
         let job = (try? transcriptionJobStore().load(jobID: saved.id)) ?? saved
         var jobs = transcriptionJobs.filter { $0.id != job.id }
-        let index = jobs.firstIndex { $0.updatedAt <= job.updatedAt } ?? jobs.endIndex
+        let index = jobs.firstIndex { !TranscriptionJobStore.isNewer($0, job) } ?? jobs.endIndex
         jobs.insert(job, at: index)
         setTranscriptionJobs(jobs)
     }

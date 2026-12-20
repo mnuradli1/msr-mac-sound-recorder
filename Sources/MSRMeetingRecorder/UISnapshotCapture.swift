@@ -14,6 +14,8 @@ import MSRCore
 /// - `MSR_UI_SNAPSHOT_SELECT`: index into the visible recording list, or `none`
 ///   to show the empty "Ready to record" state.
 /// - `MSR_UI_SNAPSHOT_TAB`: `review`, `notes` or `export`.
+/// - `MSR_UI_SNAPSHOT_BILLING_PAUSE`: `1` shows the selected recording queued
+///   behind a billing pause (banner with "Resume queue"), in memory only.
 /// - `MSR_UI_SNAPSHOT_SEARCH`: a recording search query to type before capture.
 /// - `MSR_UI_SNAPSHOT_TRANSCRIPT_MODE`: `read` or `edit` for the Notes tab.
 /// - `MSR_UI_SNAPSHOT_WINDOW`: `main` (default), `settings`, or `quick` (the
@@ -217,6 +219,9 @@ enum UISnapshotCapture {
                 }
             }
         }
+
+        // `BILLING_PAUSE=1`: the selected recording queued behind a billing pause.
+        if environment["MSR_UI_SNAPSHOT_BILLING_PAUSE"] == "1" { viewModel.applyBillingPauseSnapshotOverride() }
 
         // Storage: `RETENTION_DAYS=<n>` runs a retention pass (notice);
         // `RETENTION_REVIEW=1` also opens the review sheet and captures it.

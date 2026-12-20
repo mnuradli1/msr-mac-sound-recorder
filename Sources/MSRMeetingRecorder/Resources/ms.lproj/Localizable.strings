@@ -389,6 +389,8 @@
 "Transcribing · %@" = "Mentranskripsi · %@";
 "Paused: billing problem" = "Dijeda: masalah pengebilan";
 "Resume queue" = "Sambung semula baris gilir";
+"Resume transcription" = "Sambung semula transkripsi";
+"After fixing billing, press Resume transcription." = "Selepas membetulkan pengebilan, tekan Sambung semula transkripsi.";
 "Run the paused transcriptions again after fixing billing" = "Jalankan semula transkripsi yang dijeda selepas membetulkan pengebilan";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs menolak permintaan kerana masalah pengebilan (invois belum dibayar atau kuota habis). Betulkan pengebilan dalam akaun ElevenLabs anda, kemudian cuba semula.";
 

@@ -434,9 +434,20 @@ public final class TranscriptionJobStore {
                 )
             }
             .compactMap { $0 }
-            .sorted { lhs, rhs in
-                lhs.updatedAt > rhs.updatedAt
-            }
+            .sorted(by: Self.isNewer)
+    }
+
+    /// Newest-first order. Dates are stored to the second, so a retry queued
+    /// in the same second as the failure it follows ties on `updatedAt`: the
+    /// job with more attempts, then the unfinished one, is the newer job.
+    /// Without this the older (failed) job could be shown for the recording.
+    public static func isNewer(_ lhs: TranscriptionJob, _ rhs: TranscriptionJob) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+        if lhs.attemptCount != rhs.attemptCount { return lhs.attemptCount > rhs.attemptCount }
+        let lhsPending: Bool = lhs.status == .queued || lhs.status == .running
+        let rhsPending: Bool = rhs.status == .queued || rhs.status == .running
+        if lhsPending != rhsPending { return lhsPending }
+        return lhs.queuedAt > rhs.queuedAt
     }
 
     public func delete(recordingID: UUID) throws {
