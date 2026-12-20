@@ -115,7 +115,9 @@ extension AppViewModel {
 
     /// True while the selected recording's primary action is running or waiting.
     var isPrimaryActionBusy: Bool {
-        selectedRecordingIsTranscribing || selectedRecordingIsQueuedForTranscription || selectedRecordingIsSummarizing
+        selectedRecordingIsTranscribing
+            || (selectedRecordingIsQueuedForTranscription && !selectedRecordingIsPausedForBilling)
+            || selectedRecordingIsSummarizing
     }
 
     /// What Read mode shows (`readModeTranscript`, cached in `AppViewModel`):

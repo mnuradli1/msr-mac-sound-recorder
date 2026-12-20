@@ -547,6 +547,110 @@ struct BillingQueuePauseTests {
         #expect(model.billingPausedProviders.isEmpty)
     }
 
+    /// 1.5A field report: after a billing failure the user fixed billing and
+    /// pressed Retry; the job sat "Queued" for the rest of the 24 h pause.
+    @Test(.timeLimit(.minutes(1)))
+    func aManualRetryLiftsTheBillingPauseAndRunsNow() async throws {
+        let fixture = try SessionFixture()
+        let model = fixture.model
+        let recording = try fixture.addRecording(name: "Only")
+        await model.refreshLibrary()
+        fixture.stub.set(.status(401, Data(BillingProblemTests.body401.utf8)), path: fixture.transcriptionPath)
+        model.select(recording)
+        await model.transcribeSelected()
+        #expect(await waitUntil { model.job(for: recording.id)?.status == .failed && model.activeTranscriptionJob == nil })
+        #expect(model.billingPausedProviders == [.elevenLabs])
+
+        // Billing fixed (the provider now answers something else): Retry runs at once.
+        fixture.stub.set(.status(401, Data("invalid_api_key".utf8)), path: fixture.transcriptionPath)
+        model.retryTranscription(recordingID: recording.id)
+        #expect(model.billingPausedProviders.isEmpty)
+        #expect(model.billingNotice == nil)
+        #expect(await waitUntil {
+            model.job(for: recording.id)?.lastFailureKind == TranscriptionFailureKind.providerRejected.rawValue
+        })
+        #expect(fixture.stub.requestCount(path: fixture.transcriptionPath) == 2)
+        #expect(model.billingPausedProviders.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aManualRetryThatHitsBillingAgainPausesAgain() async throws {
+        let fixture = try SessionFixture()
+        let model = fixture.model
+        let recording = try fixture.addRecording(name: "Only")
+        await model.refreshLibrary()
+        fixture.stub.set(.status(401, Data(BillingProblemTests.body401.utf8)), path: fixture.transcriptionPath)
+        model.select(recording)
+        await model.transcribeSelected()
+        #expect(await waitUntil { model.job(for: recording.id)?.status == .failed && model.activeTranscriptionJob == nil })
+
+        model.retryTranscription(recordingID: recording.id)
+        #expect(await waitUntil { fixture.stub.requestCount(path: fixture.transcriptionPath) == 2 })
+        #expect(await waitUntil { model.job(for: recording.id)?.status == .failed && model.activeTranscriptionJob == nil })
+        #expect(model.billingPausedProviders == [.elevenLabs])
+        #expect(model.billingNotice == TranscriptionErrorMessage.billingMessage)
+    }
+
+    /// Job dates are stored to the second. A retry queued in the same second
+    /// as the failure it follows must still be the recording's newest job
+    /// (found while testing the retry above: the old failed job was shown).
+    @Test func aRetryInTheSameSecondAsTheFailureIsTheNewerJob() {
+        let recordingID = UUID()
+        let second = Date(timeIntervalSince1970: 1_800_000_000)
+        var failed = TranscriptionJob.queue(
+            recordingID: recordingID, recordingName: "R", audioFileName: "r.m4a", provider: .elevenLabs, at: second
+        )
+        failed.markFailed("billing", failureKind: TranscriptionFailureKind.billing.rawValue)
+        failed.updatedAt = second
+        let retry = TranscriptionJob.queue(
+            recordingID: recordingID, recordingName: "R", audioFileName: "r.m4a", provider: .elevenLabs,
+            previousAttemptCount: failed.attemptCount, at: second
+        )
+        #expect(retry.updatedAt == failed.updatedAt)
+        #expect(TranscriptionJobStore.isNewer(retry, failed))
+        #expect(!TranscriptionJobStore.isNewer(failed, retry))
+        #expect([failed, retry].sorted(by: TranscriptionJobStore.isNewer).first?.id == retry.id)
+        // A later date always wins, whatever the attempt count.
+        var later = failed
+        later.updatedAt = second.addingTimeInterval(1)
+        #expect(TranscriptionJobStore.isNewer(later, retry))
+    }
+
+    /// A job held by the pause shows "Resume transcription" on the detail
+    /// button (enabled, no spinner), and pressing it resumes the queue.
+    @Test(.timeLimit(.minutes(1)))
+    func theDetailButtonResumesAJobHeldByABillingPause() async throws {
+        let fixture = try SessionFixture()
+        let model = fixture.model
+        let first = try fixture.addRecording(name: "First")
+        let second = try fixture.addRecording(name: "Second")
+        await model.refreshLibrary()
+        fixture.stub.set(.delayed(0.3, 401, Data(BillingProblemTests.body401.utf8)), path: fixture.transcriptionPath)
+        model.select(first)
+        await model.transcribeSelected()
+        model.select(second)
+        await model.transcribeSelected()
+        func failedOne() -> TranscriptionJob? {
+            [first.id, second.id].compactMap { model.job(for: $0) }.first { $0.status == .failed }
+        }
+        #expect(await waitUntil { failedOne() != nil && model.activeTranscriptionJob == nil })
+        let failed = try #require(failedOne())
+        let pausedID: UUID = failed.recordingID == first.id ? second.id : first.id
+        model.select(try #require(model.recordings.first { $0.id == pausedID }))
+        #expect(model.selectedRecordingIsPausedForBilling)
+        #expect(model.primaryActionTitle == "Resume transcription")
+        #expect(model.canRunPrimaryAction)
+        #expect(!model.isPrimaryActionBusy)
+
+        fixture.stub.set(.status(401, Data("invalid_api_key".utf8)), path: fixture.transcriptionPath)
+        await model.runPrimaryAction()
+        #expect(model.billingPausedProviders.isEmpty)
+        #expect(await waitUntil {
+            model.job(for: pausedID)?.lastFailureKind == TranscriptionFailureKind.providerRejected.rawValue
+        })
+        #expect(!model.selectedRecordingIsPausedForBilling)
+    }
+
     private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

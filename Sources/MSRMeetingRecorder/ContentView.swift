@@ -132,13 +132,51 @@ struct ContentView: View {
         VStack(spacing: 0) {
             sessionNotices
             if let billing = viewModel.billingNotice {
-                dismissibleNotice(billing, severity: .error) { viewModel.clearBillingNotice() }
+                billingBanner(billing)
             }
             if let notice = viewModel.activityNotice {
                 activityBanner(notice)
             }
             UpdateNoticeBanner(controller: viewModel.distribution)
             AudioRetentionNoticeBanner(viewModel: viewModel, storage: viewModel.storage)
+        }
+    }
+
+    /// The billing notice with "Resume queue": after fixing billing the user
+    /// restarts the paused transcriptions right here. Laid out in a row (not
+    /// an overlay) so the button never covers the wrapped message.
+    private func billingBanner(_ message: String) -> some View {
+        let tone: Tone = AppNoticeSeverity.error.tone
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: AppNoticeSeverity.error.iconName)
+                .foregroundStyle(tone.accent)
+            Text(message)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !viewModel.billingPausedProviders.isEmpty {
+                Button("Resume queue") { viewModel.resumeTranscriptionQueue() }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Run the paused transcriptions again after fixing billing")
+                    .accessibilityIdentifier("msr.notice.billing.resume")
+            }
+            Button { viewModel.clearBillingNotice() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss notice")
+        }
+        .font(.system(size: 12.5, weight: .medium))
+        .padding(.vertical, 8)
+        .padding(.horizontal, Theme.gutter)
+        .background(tone.background)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(tone.border).frame(height: 1)
         }
     }
 

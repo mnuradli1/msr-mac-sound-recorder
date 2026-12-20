@@ -200,7 +200,11 @@ struct TranscriptPanel: View {
             .allowsHitTesting(false)
         }
 
-        if viewModel.selectedRecordingIsQueuedForTranscription {
+        if viewModel.selectedRecordingIsPausedForBilling {
+            TranscriptionPausedOverlay()
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        } else if viewModel.selectedRecordingIsQueuedForTranscription {
             TranscriptionQueuedOverlay(provider: viewModel.settings.provider)
                 .transition(.opacity)
                 .allowsHitTesting(false)
@@ -549,6 +553,29 @@ struct TranscriptionQueuedOverlay: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.textSurface.opacity(0.95))
         }
+    }
+}
+
+/// The job is queued but held by a billing pause: nothing is in progress,
+/// so no animation, and the text says how to continue.
+struct TranscriptionPausedOverlay: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "pause.circle")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(Theme.warning)
+            Text("Paused: billing problem")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text("After fixing billing, press Resume transcription.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.textSurface.opacity(0.95))
+        .accessibilityIdentifier("msr.notes.transcriptionPaused")
     }
 }
 

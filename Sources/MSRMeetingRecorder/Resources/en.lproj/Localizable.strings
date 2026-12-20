@@ -389,6 +389,8 @@
 "Transcribing · %@" = "Transcribing · %@";
 "Paused: billing problem" = "Paused: billing problem";
 "Resume queue" = "Resume queue";
+"Resume transcription" = "Resume transcription";
+"After fixing billing, press Resume transcription." = "After fixing billing, press Resume transcription.";
 "Run the paused transcriptions again after fixing billing" = "Run the paused transcriptions again after fixing billing";
 "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry." = "ElevenLabs rejected the request because of a billing problem (unpaid invoice or exhausted quota). Fix billing in your ElevenLabs account, then retry.";
 
