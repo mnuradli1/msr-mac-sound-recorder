@@ -591,6 +591,34 @@ struct BillingQueuePauseTests {
         #expect(model.billingNotice == TranscriptionErrorMessage.billingMessage)
     }
 
+    /// Only the user lifts a pause: a job queued by auto-transcribe after a
+    /// recording stays held (nothing is uploaded) until billing is fixed.
+    @Test(.timeLimit(.minutes(1)))
+    func anAutomaticJobStaysHeldByTheBillingPause() async throws {
+        let fixture = try SessionFixture()
+        let model = fixture.model
+        let recording = try fixture.addRecording(name: "Only")
+        await model.refreshLibrary()
+        fixture.stub.set(.status(401, Data(BillingProblemTests.body401.utf8)), path: fixture.transcriptionPath)
+        model.select(recording)
+        await model.transcribeSelected()
+        #expect(await waitUntil { model.job(for: recording.id)?.status == .failed && model.activeTranscriptionJob == nil })
+        #expect(model.billingPausedProviders == [.elevenLabs])
+        let requestsBefore: Int = fixture.stub.requestCount(path: fixture.transcriptionPath)
+
+        model.settings.autoTranscribe = true
+        await model.startRecording()
+        await model.stopRecording()
+        #expect(await waitUntil {
+            model.transcriptionJobs.contains { $0.origin == .automatic && $0.status == .queued }
+        })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(model.billingPausedProviders == [.elevenLabs])
+        #expect(fixture.stub.requestCount(path: fixture.transcriptionPath) == requestsBefore)
+        #expect(model.transcriptionJobs.first { $0.origin == .automatic }?.status == .queued)
+        #expect(model.activeTranscriptionJob == nil)
+    }
+
     /// Job dates are stored to the second. A retry queued in the same second
     /// as the failure it follows must still be the recording's newest job
     /// (found while testing the retry above: the old failed job was shown).
@@ -640,6 +668,7 @@ struct BillingQueuePauseTests {
         #expect(model.selectedRecordingIsPausedForBilling)
         #expect(model.primaryActionTitle == "Resume transcription")
         #expect(model.canRunPrimaryAction)
+        #expect(model.canRunPrimaryButton)
         #expect(!model.isPrimaryActionBusy)
 
         fixture.stub.set(.status(401, Data("invalid_api_key".utf8)), path: fixture.transcriptionPath)
