@@ -583,3 +583,6 @@
 "The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again." = "Transkripsi berhenti setelah unggahan dimulai. Rekaman mungkin sudah ditranskripsi dan ditagih. Tekan Coba Lagi untuk mengirimnya lagi.";
 "Could not save the transcription queue: %@" = "Antrean transkripsi tidak dapat disimpan: %@";
 "The transcription queue could not be saved, so nothing was sent." = "Antrean transkripsi tidak dapat disimpan, jadi tidak ada yang dikirim.";
+"Cancel this transcription?" = "Batalkan transkripsi ini?";
+"Keep transcribing" = "Lanjutkan transkripsi";
+"The recording is being sent to the provider. If the upload has finished, it may still be billed." = "Rekaman sedang dikirim ke penyedia. Jika unggahan sudah selesai, rekaman mungkin tetap ditagih.";

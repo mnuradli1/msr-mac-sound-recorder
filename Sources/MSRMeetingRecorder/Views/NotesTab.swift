@@ -571,7 +571,7 @@ struct TranscriptionHeldOverlay: View {
             Text.uiString(viewModel.queueHoldTitle(hold))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
-            Text.uiString(viewModel.queueHoldDetail(hold))
+            Text.uiString(viewModel.queueHoldDetail(hold, provider: viewModel.selectedTranscriptionJob?.provider))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)

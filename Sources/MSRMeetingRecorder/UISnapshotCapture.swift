@@ -16,7 +16,7 @@ import MSRCore
 /// - `MSR_UI_SNAPSHOT_TAB`: `review`, `notes` or `export`.
 /// - `MSR_UI_SNAPSHOT_BILLING_PAUSE`: `1` shows the selected recording queued
 ///   behind a billing pause (banner with "Resume queue"), in memory only.
-/// - `MSR_UI_SNAPSHOT_QUEUE_HOLD`: `offline`, `retry` or `storage` shows the
+/// - `MSR_UI_SNAPSHOT_QUEUE_HOLD`: `key`, `offline`, `retry` or `storage` shows the
 ///   selected recording queued and held for that reason, in memory only.
 /// - `MSR_UI_SNAPSHOT_SEARCH`: a recording search query to type before capture.
 /// - `MSR_UI_SNAPSHOT_TRANSCRIPT_MODE`: `read` or `edit` for the Notes tab.
@@ -224,7 +224,7 @@ enum UISnapshotCapture {
 
         // `BILLING_PAUSE=1`: the selected recording queued behind a billing pause.
         if environment["MSR_UI_SNAPSHOT_BILLING_PAUSE"] == "1" { viewModel.applyBillingPauseSnapshotOverride() }
-        // `QUEUE_HOLD=offline|retry|storage`: the selected recording queued and held.
+        // `QUEUE_HOLD=key|offline|retry|storage`: the selected recording queued and held.
         if let hold = environment["MSR_UI_SNAPSHOT_QUEUE_HOLD"], !hold.isEmpty {
             viewModel.applyQueueHoldSnapshotOverride(hold)
         }

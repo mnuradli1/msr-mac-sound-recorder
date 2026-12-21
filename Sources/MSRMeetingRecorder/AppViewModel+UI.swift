@@ -128,12 +128,14 @@ extension AppViewModel {
         }
     }
 
-    func queueHoldDetail(_ hold: TranscriptionQueueHold) -> String {
+    /// - Parameter provider: the held job's provider (the key to add is its
+    ///   key, which is not the current setting after a provider switch).
+    func queueHoldDetail(_ hold: TranscriptionQueueHold, provider: AIProvider? = nil) -> String {
         switch hold {
         case .billingPaused:
             L("After fixing billing, press Resume transcription.")
         case .missingCredential:
-            L("Add the %@ API key in Settings. The transcription starts once the key is saved.", settings.provider.displayName)
+            L("Add the %@ API key in Settings. The transcription starts once the key is saved.", (provider ?? settings.provider).displayName)
         case .offline:
             L("The transcription starts when the connection is back.")
         case let .waitingForRetry(until):

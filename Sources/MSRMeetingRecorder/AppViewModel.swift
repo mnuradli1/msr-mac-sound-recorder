@@ -354,6 +354,11 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var transcriptionQueueStorageBackoffUntil: Date?
     /// How long the queue waits after a failed save. Tests shorten it.
     var transcriptionStorageBackoff: TimeInterval = 5 * 60
+    /// Whether each provider with a queued job had an API key when the queue
+    /// last looked (`refreshQueueCredentials`). Views read this instead of
+    /// the key store, which may read the Keychain: nothing drawn per row or
+    /// per frame touches it.
+    @Published private var queueCredentialAvailable: [AIProvider: Bool] = [:]
     private var networkPathMonitor: NWPathMonitor?
     /// The last connectivity reported by `networkPathMonitor` (`true` until it reports).
     private(set) var networkAvailable = true
@@ -617,16 +622,36 @@ final class AppViewModel: ObservableObject {
     /// Why the queue does not start `job` now: the one answer behind the
     /// queue runner, the chips, the Notes overlay and the next-step button.
     func queueHold(for job: TranscriptionJob, now: Date = Date()) -> TranscriptionQueueHold {
-        // Only queued jobs can be held (and only they pay for the key lookup).
+        // In memory only (evaluated while rendering): the key answer is the
+        // queue's last look, see `queueCredentialAvailable`.
         guard job.status == .queued else { return .none }
         return TranscriptionRetryPolicy.hold(
             for: job,
             now: now,
             billingPaused: billingPausedProviders.contains(job.provider),
-            credentialAvailable: credentialAvailable(for: job.provider),
+            credentialAvailable: queueCredentialAvailable[job.provider] ?? true,
             networkAvailable: networkAvailable,
             storageAvailable: !transcriptionStorageBackoffActive(now: now)
         )
+    }
+
+    /// Looks up, once per provider with a queued job, whether its key exists
+    /// now. Called where the answer can change or is acted on (the job list
+    /// was set, the queue is about to pick, keys were saved or removed),
+    /// never while rendering.
+    private func refreshQueueCredentials() {
+        let providers = Set(transcriptionJobs.filter { $0.status == .queued }.map(\.provider))
+        guard !providers.isEmpty else { return }
+        var updated: [AIProvider: Bool] = queueCredentialAvailable
+        for provider in providers { updated[provider] = credentialAvailable(for: provider) }
+        if updated != queueCredentialAvailable { queueCredentialAvailable = updated }
+    }
+
+    /// The selected recording's job is running: cancelling it asks first,
+    /// since what was already sent may still be billed.
+    var selectedTranscriptionIsRunning: Bool {
+        guard let selectedRecording else { return false }
+        return job(for: selectedRecording.id)?.status == .running
     }
 
     private func transcriptionStorageBackoffActive(now: Date = Date()) -> Bool {
@@ -3143,6 +3168,7 @@ final class AppViewModel: ObservableObject {
         // Isolated lifecycle tests must never prompt for the user's Keychain.
         guard recordingsFolderOverride == nil else { return }
         savedCredentials = Set(CredentialProvider.allCases.filter { keyStore.apiKey(for: $0) != nil })
+        refreshQueueCredentials()
     }
 
     func refreshSetupHealth() {
@@ -3306,6 +3332,7 @@ final class AppViewModel: ObservableObject {
     /// is held back while the network path is down.
     private func nextRunnableQueuedJob() -> TranscriptionJob? {
         let now = Date()
+        refreshQueueCredentials()
         return transcriptionJobs
             .filter { $0.status == .queued && queueHold(for: $0, now: now) == .none }
             .min { $0.queuedAt < $1.queuedAt }
@@ -3769,7 +3796,7 @@ final class AppViewModel: ObservableObject {
     }
 
     /// Snapshot runs only, in memory: the selected recording queued and held
-    /// for `kind` (`offline`, `retry` or `storage`), to capture each held state.
+    /// for `kind` (`key`, `offline`, `retry` or `storage`), to capture each held state.
     func applyQueueHoldSnapshotOverride(_ kind: String) {
         guard let selectedRecording else { return }
         var job = TranscriptionJob.queue(
@@ -3779,6 +3806,8 @@ final class AppViewModel: ObservableObject {
             provider: settings.provider
         )
         switch kind {
+        case "key":
+            break
         case "offline":
             job.nextAttemptAt = Date().addingTimeInterval(600)
             networkAvailable = false
@@ -3792,6 +3821,7 @@ final class AppViewModel: ObservableObject {
         var jobs: [TranscriptionJob] = transcriptionJobs.filter { $0.recordingID != selectedRecording.id }
         jobs.insert(job, at: 0)
         setTranscriptionJobs(jobs)
+        if kind == "key" { queueCredentialAvailable[job.provider] = false }
     }
 
     /// "Waiting for network · retrying at 14:05".
@@ -4097,6 +4127,7 @@ final class AppViewModel: ObservableObject {
     private func setTranscriptionJobs(_ loaded: [TranscriptionJob]) {
         let jobs = settlingStoppedJobs(in: loaded)
         transcriptionJobs = jobs
+        refreshQueueCredentials()
         if let selectedRecording {
             selectedTranscriptionJob = jobs.first { $0.recordingID == selectedRecording.id }
         } else {

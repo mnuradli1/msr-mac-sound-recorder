@@ -152,7 +152,7 @@ struct QueueNeverStuckTests {
         let model = fixture.model
         let recording = try fixture.addRecording(name: "Folder lost mid-way")
         await model.refreshLibrary()
-        fixture.stub.set(.delayed(0.6, 401, Self.badKey), path: fixture.transcriptionPath)
+        fixture.stub.set(.delayed(2, 401, Self.badKey), path: fixture.transcriptionPath)
         model.select(recording)
         await model.transcribeSelected()
         #expect(await waitUntil {
@@ -192,8 +192,10 @@ struct QueueNeverStuckTests {
         let model = fixture.model
         let recording = try fixture.addRecording(name: "No key")
         let dropped = try fixture.addRecording(name: "Dropped")
+        // A re-transcription: the next-step button is not Transcribe here.
+        let redo = try fixture.addRecording(name: "Redo", transcript: "Old transcript")
         let store = TranscriptionJobStore(folderURL: fixture.folder)
-        for item in [recording, dropped] {
+        for item in [recording, dropped, redo] {
             try store.save(TranscriptionJob.queue(
                 recordingID: item.id, recordingName: item.displayName,
                 audioFileName: item.audioURL.lastPathComponent, provider: .elevenLabs
@@ -224,10 +226,27 @@ struct QueueNeverStuckTests {
         #expect(model.job(for: dropped.id)?.status == .cancelled)
         #expect(!model.canCancelSelectedTranscription)
 
-        model.select(recording)
-        try fixture.keys.setSession(apiKey: "test-elevenlabs", for: .elevenLabs)
+        // A held re-transcription: the button stays Summarize (and is not
+        // usable), so the hold and Cancel must still be offered.
+        model.select(redo)
+        #expect(await waitUntil { model.hasTranscript })
+        #expect(model.primaryAction != .transcribe)
+        #expect(model.selectedRecordingQueueHold == .missingCredential)
+        #expect(model.transcriptionStatusText(for: redo) == "Needs API key")
+        #expect(model.canCancelSelectedTranscription)
+        #expect(!model.selectedTranscriptionIsRunning)
+        model.cancelSelectedTranscription()
+        #expect(model.job(for: redo.id)?.status == .cancelled)
         #expect(model.selectedRecordingQueueHold == .none)
+
+        model.select(recording)
+        // The text names the held job's provider, not the current setting.
+        model.settings.provider = .openAI
+        #expect(model.queueHoldDetail(.missingCredential, provider: model.selectedTranscriptionJob?.provider).contains("ElevenLabs"))
+        model.settings.provider = .elevenLabs
+        try fixture.keys.setSession(apiKey: "test-elevenlabs", for: .elevenLabs)
         model.resumeTranscriptionQueue()
+        #expect(model.selectedRecordingQueueHold == .none)
         #expect(await waitUntil { model.job(for: recording.id)?.status == .failed && model.activeTranscriptionJob == nil })
         #expect(fixture.stub.requestCount(path: fixture.transcriptionPath) == 1)
     }

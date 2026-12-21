@@ -583,3 +583,6 @@
 "The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again." = "Transkripsi terhenti selepas muat naik bermula. Ia mungkin sudah ditranskripsi dan dibilkan. Tekan Cuba Semula untuk menghantarnya semula.";
 "Could not save the transcription queue: %@" = "Baris gilir transkripsi tidak dapat disimpan: %@";
 "The transcription queue could not be saved, so nothing was sent." = "Baris gilir transkripsi tidak dapat disimpan, jadi tiada apa-apa dihantar.";
+"Cancel this transcription?" = "Batalkan transkripsi ini?";
+"Keep transcribing" = "Teruskan transkripsi";
+"The recording is being sent to the provider. If the upload has finished, it may still be billed." = "Rakaman sedang dihantar kepada penyedia. Jika muat naik sudah selesai, ia mungkin masih dibilkan.";

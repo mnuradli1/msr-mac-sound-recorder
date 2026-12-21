@@ -583,3 +583,6 @@
 "The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again." = "La transcripción se detuvo después de empezar la subida. Puede que ya se haya transcrito y facturado. Pulsa Reintentar para enviarla de nuevo.";
 "Could not save the transcription queue: %@" = "No se pudo guardar la cola de transcripción: %@";
 "The transcription queue could not be saved, so nothing was sent." = "No se pudo guardar la cola de transcripción, así que no se envió nada.";
+"Cancel this transcription?" = "¿Cancelar esta transcripción?";
+"Keep transcribing" = "Seguir transcribiendo";
+"The recording is being sent to the provider. If the upload has finished, it may still be billed." = "La grabación se está enviando al proveedor. Si la subida ya terminó, puede que se facture igualmente.";
