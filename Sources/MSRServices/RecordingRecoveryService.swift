@@ -49,14 +49,28 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
-    public func recoverInterruptedRecordings(now: Date = Date()) async throws -> [RecordingRecoveryResult] {
+    /// - Parameter shouldStop: asked before each session and leftover file
+    ///   (never during one). Once it answers `true` the pass returns what it
+    ///   has so far; everything not reached stays in place for the next pass.
+    ///   The step in flight is never interrupted, so nothing is left half done.
+    public func recoverInterruptedRecordings(
+        now: Date = Date(),
+        shouldStop: @Sendable () -> Bool = { false }
+    ) async throws -> [RecordingRecoveryResult] {
         try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
         var results: [RecordingRecoveryResult] = []
         let manifestStore = RecordingSessionManifestStore(folderURL: folderURL, fileManager: fileManager)
         let sessionManifests = try manifestStore.loadAll()
+        // What the folder held when the pass began. A pass that was told to
+        // stop may still be finishing a step when a new recording starts:
+        // files that appear after this point belong to that recording and
+        // are never taken for leftovers.
+        let presentAtStart = Set((try? fileManager.contentsOfDirectory(atPath: folderURL.path)) ?? [])
+        removeAbandonedFinalFiles(presentAtStart)
         results.append(contentsOf: quarantineUnreadableManifests(loaded: sessionManifests, store: manifestStore))
         // Each manifest and leftover file is isolated: one bad session never blocks the rest.
         for manifest in sessionManifests {
+            if shouldStop() { return results }
             do {
                 results.append(try await recoverSession(manifest, now: now))
             } catch let error as CancellationError {
@@ -72,8 +86,10 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         let retainedFiles = Set(sessionManifests
             .filter { fileManager.fileExists(atPath: manifestStore.url(for: $0.id).path) }
             .flatMap(referencedFileNames(of:)))
-        let candidates = try interruptedCandidates(excluding: retainedFiles)
+        if shouldStop() { return results }
+        let candidates = try interruptedCandidates(excluding: retainedFiles, presentAtStart: presentAtStart)
         for candidate in candidates {
+            if shouldStop() { return results }
             do {
                 results.append(try await recover(candidate, now: now))
             } catch let error as CancellationError {
@@ -85,7 +101,20 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         return results
     }
 
-    private func interruptedCandidates(excluding fileNames: Set<String>) throws -> [RecoveryCandidate] {
+    /// The joined audio of a save that was interrupted before it was
+    /// published (`.final-<id>.m4a`, written from segments that are all still
+    /// in place). Recovery joins the segments again, so the file is only
+    /// dead weight, up to the size of the whole recording.
+    private func removeAbandonedFinalFiles(_ names: Set<String>) {
+        for name in names where name.hasPrefix(".final-") && name.hasSuffix(".m4a") {
+            try? fileManager.removeItem(at: folderURL.appendingPathComponent(name))
+        }
+    }
+
+    private func interruptedCandidates(
+        excluding fileNames: Set<String>,
+        presentAtStart: Set<String>
+    ) throws -> [RecoveryCandidate] {
         let urls = try fileManager.contentsOfDirectory(
             at: folderURL,
             includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
@@ -96,7 +125,7 @@ public final class RecordingRecoveryService: @unchecked Sendable {
 
         for url in urls where url.pathExtension == "m4a" {
             let name = url.lastPathComponent
-            if fileNames.contains(name) { continue }
+            if fileNames.contains(name) || !presentAtStart.contains(name) { continue }
             if let parsed = parsePairedSide(name: name) {
                 var candidate = grouped[parsed.sessionID, default: PairedCandidate(sessionID: parsed.sessionID)]
                 switch parsed.channel {

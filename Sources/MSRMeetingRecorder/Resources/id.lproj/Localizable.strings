@@ -593,3 +593,17 @@
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Folder catatan tidak merespons. Catatan disimpan saat folder merespons lagi; Anda juga dapat memilih folder lain.";
 "The recordings folder is not responding." = "Folder rekaman tidak merespons.";
 "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "Folder rekaman tidak merespons. Jika folder ada di drive eksternal atau jaringan, periksa apakah drive tersambung. Daftar diperbarui saat folder merespons.";
+"Skip Recovery" = "Lewati Pemulihan";
+"Recovery skipped. What is left is recovered the next time MSR opens." = "Pemulihan dilewati. Sisanya dipulihkan saat MSR dibuka berikutnya.";
+"Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens." = "Memulihkan rekaman yang terputus. Untuk merekam sekarang, lewati: sisanya dipulihkan saat MSR dibuka berikutnya.";
+"Interrupted recording recovered: %@" = "Rekaman yang terputus dipulihkan: %@";
+"Saving: closing the capture" = "Menyimpan: menutup perekaman";
+"Saving: joining the segments" = "Menyimpan: menggabungkan segmen";
+"Saving: checking the audio" = "Menyimpan: memeriksa audio";
+"Saving: adding to the library" = "Menyimpan: menambahkan ke pustaka";
+"MSR is still saving the recording. Long recordings can take a few minutes. If it does not finish, you can quit: the recording is recovered the next time MSR opens." = "MSR masih menyimpan rekaman. Rekaman panjang bisa butuh beberapa menit. Jika tidak selesai, Anda bisa keluar: rekaman dipulihkan saat MSR dibuka berikutnya.";
+"Quit…" = "Keluar…";
+"Quit before the recording is saved?" = "Keluar sebelum rekaman tersimpan?";
+"MSR is still saving. If you quit now, the recording is recovered the next time MSR opens." = "MSR masih menyimpan. Jika keluar sekarang, rekaman dipulihkan saat MSR dibuka berikutnya.";
+"Keep Saving" = "Lanjut Menyimpan";
+"Quit Now" = "Keluar Sekarang";

@@ -160,6 +160,124 @@ struct RecoveryHardeningTests {
         #expect(!FileManager.default.fileExists(atPath: leftover.path))
     }
 
+    // MARK: - A pass that is told to stop, and a save that was interrupted
+
+    /// "Skip" in the app: the pass stops before the next session or leftover
+    /// file. What it did not reach stays exactly as it was and is recovered
+    /// by the next pass.
+    @Test func aPassToldToStopLeavesTheRestForTheNextPass() async throws {
+        let folder = try RecoveryTestFolder()
+        let first = try await folder.makeSegment(named: ".in-progress-microphone-first.m4a", duration: 0.4)
+        let second = try await folder.makeSegment(named: ".in-progress-microphone-second.m4a", duration: 0.4)
+        let leftover = try await folder.makeSegment(named: ".in-progress-system-\(UUID().uuidString).m4a", duration: 0.4)
+        let store = RecordingSessionManifestStore(folderURL: folder.url)
+        try store.save(makeManifest(id: "BBBBBBBB-0000-0000-0000-000000000001", name: "First", segments: [first], startedAt: 100))
+        try store.save(makeManifest(id: "BBBBBBBB-0000-0000-0000-000000000002", name: "Second", segments: [second], startedAt: 200))
+        let service = RecordingRecoveryService(folderURL: folder.url)
+
+        // Asked before each session: go on once, then stop.
+        let asked = CallCounter()
+        let stopped = try await service.recoverInterruptedRecordings(shouldStop: { asked.next() > 1 })
+
+        #expect(stopped.count == 1)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 1)
+        #expect(try store.loadAll().count == 1)
+        #expect(FileManager.default.fileExists(atPath: leftover.path))
+        #expect(!FileManager.default.fileExists(atPath: folder.failedURL(leftover.lastPathComponent).path))
+
+        let rest = try await service.recoverInterruptedRecordings()
+        #expect(rest.count == 2)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 3)
+        #expect(try store.loadAll().isEmpty)
+    }
+
+    /// A pass that was skipped may still be finishing a step when the next
+    /// recording starts. That recording's capture file appeared after the
+    /// pass began, so the pass never takes it for a leftover.
+    @Test func aFileThatAppearsAfterThePassBeganIsNeverTakenForALeftover() async throws {
+        let folder = try RecoveryTestFolder()
+        let elsewhere = try RecoveryTestFolder()
+        let segment = try await folder.makeSegment(named: ".in-progress-microphone-old.m4a", duration: 0.4)
+        let capture = try await elsewhere.makeSegment(named: "capture.m4a", duration: 0.4)
+        let store = RecordingSessionManifestStore(folderURL: folder.url)
+        try store.save(makeManifest(id: "CCCCCCCC-0000-0000-0000-000000000001", name: "Old", segments: [segment]))
+        let live = folder.url.appendingPathComponent(".in-progress-microphone-live.m4a")
+
+        // The new recording starts while the pass is at its first session.
+        let results = try await RecordingRecoveryService(folderURL: folder.url).recoverInterruptedRecordings(shouldStop: {
+            if !FileManager.default.fileExists(atPath: live.path) {
+                try? FileManager.default.copyItem(at: capture, to: live)
+            }
+            return false
+        })
+
+        #expect(results.count == 1)
+        #expect(results.first?.recording?.displayName == "Old")
+        #expect(FileManager.default.fileExists(atPath: live.path))
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 1)
+
+        // Left behind for real (the app closed), the next pass recovers it.
+        let next = try await RecordingRecoveryService(folderURL: folder.url).recoverInterruptedRecordings()
+        #expect(next.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: live.path))
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 2)
+    }
+
+    /// "Quit anyway" during a save, at each point the save writes down: the
+    /// next launch publishes one recording, whole, under the id the save had
+    /// chosen, and a second pass changes nothing.
+    @Test(arguments: InterruptedSave.allCases)
+    func aSaveInterruptedAtAnyCheckpointRecoversOneWholeRecording(_ point: InterruptedSave) async throws {
+        let folder = try RecoveryTestFolder()
+        let first = try await folder.makeSegment(named: ".in-progress-microphone-part-1.m4a", duration: 0.4)
+        let second = try await folder.makeSegment(named: ".in-progress-microphone-part-2.m4a", duration: 0.4)
+        let finalID = UUID()
+        var manifest = makeManifest(id: "DDDDDDDD-0000-0000-0000-000000000001", name: "Interrupted", segments: [first, second])
+        manifest.state = .finalizing
+        manifest.finalRecordingID = finalID
+        var joined: URL?
+        switch point {
+        case .captureStillOpen:
+            // 0.1: the last segment is still the active one.
+            manifest.activeSegment = manifest.completedSegments.removeLast()
+            manifest.finalizationProgress = 0.1
+        case .captureClosed:
+            manifest.finalizationProgress = 0.3
+        case .joining:
+            // The joined file exists but is not published (here: cut short).
+            manifest.finalizationProgress = 0.3
+            let url = folder.url.appendingPathComponent(".final-\(UUID().uuidString).m4a")
+            try Data(repeating: 0, count: 2_048).write(to: url)
+            joined = url
+        case .checked:
+            // 0.75: joined and analyzed, not yet published.
+            manifest.finalizationProgress = 0.75
+            joined = try await folder.makeSegment(named: ".final-\(UUID().uuidString).m4a", duration: 0.8)
+        }
+        let store = RecordingSessionManifestStore(folderURL: folder.url)
+        try store.save(manifest)
+        let service = RecordingRecoveryService(folderURL: folder.url)
+
+        let results = try await service.recoverInterruptedRecordings()
+
+        let recordings = try RecordingLibrary(folderURL: folder.url).loadRecordings()
+        #expect(results.count == 1)
+        #expect(recordings.map(\.id) == [finalID])
+        let recording = try #require(recordings.first)
+        #expect(recording.displayName == "Interrupted")
+        let seconds = try await AVURLAsset(url: recording.audioURL).load(.duration).seconds
+        #expect(abs(seconds - 0.8) < 0.15)
+        #expect(try store.loadAll().isEmpty)
+        for url in [first, second] + (joined.map { [$0] } ?? []) {
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("recovery-failed").path))
+
+        let again = try await service.recoverInterruptedRecordings()
+        #expect(again.isEmpty)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().map(\.id) == [finalID])
+    }
+
     private func makeManifest(
         id: String,
         name: String,
@@ -185,6 +303,23 @@ struct RecoveryHardeningTests {
             },
             pauseReason: .systemSleep
         )
+    }
+}
+
+/// Where a save was when the app quit.
+enum InterruptedSave: CaseIterable, Sendable {
+    case captureStillOpen, captureClosed, joining, checked
+}
+
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
     }
 }
 

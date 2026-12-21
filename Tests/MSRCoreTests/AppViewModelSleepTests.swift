@@ -297,6 +297,206 @@ struct AppViewModelSleepTests {
     }
 }
 
+/// The ways out of the two session states that block Record: a recovery
+/// pass and a save. Neither is ever failed by a timer.
+@Suite("Save and recovery exits", .serialized)
+@MainActor
+struct SaveAndRecoveryExitsTests {
+    @Test(.timeLimit(.minutes(1)))
+    func aRecoveryPassCanBeSkippedAndRecordIsFreeAtOnce() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        model.loadRecordings()
+        let pass = HeldRecoveryPass()
+        model.recoveryRunner = { _, shouldStop in await pass.run(shouldStop) }
+        model.recoverySkipOfferDelay = .milliseconds(50)
+
+        let caller = Task { await model.recoverInterruptedRecordings() }
+        #expect(await waitUntil { model.workflowState == .recovering })
+        #expect(!model.canToggleRecording)
+        #expect(!model.canSkipRecovery)
+        #expect(await waitUntil { model.canSkipRecovery })
+        #expect(model.secondaryRecordingButtonTitle == "Skip Recovery")
+        #expect(model.canUseSecondaryRecordingAction)
+
+        await model.useSecondaryRecordingAction()
+        #expect(model.workflowState == .ready)
+        #expect(model.canToggleRecording)
+        #expect(!model.canSkipRecovery)
+        #expect(model.secondaryRecordingButtonTitle == nil)
+        await caller.value
+
+        // No second pass while the skipped one has not come to rest.
+        await model.recoverInterruptedRecordings()
+        #expect(await pass.runs == 1)
+        #expect(model.workflowState == .ready)
+
+        // A recording made meanwhile is saved as usual.
+        await model.startRecording()
+        #expect(model.isRecording)
+        await model.stopRecording()
+        #expect(model.workflowState == .saved)
+        let made = try #require(model.selectedRecording)
+
+        // The skipped pass comes to rest, having finished the session it was
+        // on: that recording is listed and offered. Nothing else changes.
+        let capture = fixture.folder.appendingPathComponent("recovered-capture.m4a")
+        try FileManager.default.copyItem(at: fixture.folder.appendingPathComponent("synthetic-source.m4a"), to: capture)
+        let recovered = try fixture.library.finishRecording(
+            temporaryAudioURL: capture, requestedName: "Recovered earlier", source: .microphone,
+            startedAt: Date().addingTimeInterval(-600), endedAt: Date().addingTimeInterval(-570)
+        )
+        await pass.finish(with: [RecordingRecoveryResult(
+            status: .recoveredSession(segmentCount: 1), recording: recovered,
+            message: "", recoveredFiles: [], failedFiles: []
+        )])
+        #expect(await waitUntil { model.recordings.contains { $0.id == recovered.id } })
+        #expect(await waitUntil { model.activityNotice?.openRecordingID == recovered.id })
+        #expect(await pass.wasToldToStop)
+        #expect(model.selectedRecording?.id == made.id)
+        #expect(model.workflowState == .saved)
+
+        // And a later pass runs again.
+        await model.recoverInterruptedRecordings()
+        #expect(await pass.runs == 2)
+    }
+
+    /// The usual pass at launch finds nothing: no offer, no notice.
+    @Test func aPassThatEndsAtOnceNeverOffersSkip() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        model.recoverySkipOfferDelay = .milliseconds(50)
+
+        await model.recoverInterruptedRecordings()
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(!model.canSkipRecovery)
+        #expect(model.recoveryMessage.isEmpty)
+        #expect(model.workflowState == .ready)
+    }
+
+    /// A pass that is waited for to its end reports as before.
+    @Test(.timeLimit(.minutes(1)))
+    func aPassThatIsWaitedForReportsWhatItRecovered() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        let pass = HeldRecoveryPass()
+        model.recoveryRunner = { _, shouldStop in await pass.run(shouldStop) }
+        model.recoverySkipOfferDelay = .milliseconds(50)
+
+        let caller = Task { await model.recoverInterruptedRecordings() }
+        #expect(await waitUntil { model.canSkipRecovery })
+        let capture = fixture.folder.appendingPathComponent("recovered-capture.m4a")
+        try FileManager.default.copyItem(at: fixture.folder.appendingPathComponent("synthetic-source.m4a"), to: capture)
+        let recovered = try fixture.library.finishRecording(
+            temporaryAudioURL: capture, requestedName: "Recovered", source: .microphone,
+            startedAt: Date().addingTimeInterval(-600), endedAt: Date().addingTimeInterval(-570)
+        )
+        await pass.finish(with: [RecordingRecoveryResult(
+            status: .recoveredSession(segmentCount: 1), recording: recovered,
+            message: "", recoveredFiles: [], failedFiles: []
+        )])
+        await caller.value
+
+        #expect(!(await pass.wasToldToStop))
+        #expect(!model.canSkipRecovery)
+        #expect(model.workflowState == .saved)
+        #expect(model.selectedRecording?.id == recovered.id)
+        #expect(model.recoveryMessage == "1 interrupted recording recovered.")
+    }
+
+    /// A save that takes long names its step and offers the one way out
+    /// (quitting). It is not stopped, and it ends as any save does.
+    @Test(.timeLimit(.minutes(1)))
+    func aSaveThatTakesLongNamesItsStepAndOffersToQuit() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        model.savingLongNoticeDelay = .milliseconds(80)
+        var asked = 0
+        model.quitWhileSavingHandler = { asked += 1 }
+        await model.startRecording()
+        let barrier = SleepTestBarrier()
+        fixture.recorder.stopBarrier = barrier
+
+        let stopping = Task { await model.stopRecording() }
+        await barrier.waitUntilEntered()
+        #expect(!model.savingTakesLong)
+        #expect(await waitUntil { model.savingTakesLong })
+        #expect(model.statusMessage == "Saving: closing the capture")
+        #expect(!model.canToggleRecording)
+        model.requestQuitWhileSaving()
+        #expect(asked == 1)
+
+        await barrier.release()
+        await stopping.value
+        #expect(model.workflowState == .saved)
+        #expect(!model.savingTakesLong)
+        #expect(try fixture.library.loadRecordings().count == 1)
+
+        // A save of ordinary length never shows the notice.
+        model.savingLongNoticeDelay = .seconds(30)
+        fixture.recorder.stopBarrier = nil
+        await model.startRecording()
+        await model.stopRecording()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!model.savingTakesLong)
+        #expect(try fixture.library.loadRecordings().count == 2)
+    }
+
+    /// A quit that waits for the save offers the way out sooner.
+    @Test(.timeLimit(.minutes(1)))
+    func aQuitThatWaitsForTheSaveOffersTheWayOutSooner() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        model.quitWaitNoticeDelay = .milliseconds(80)
+        await model.startRecording()
+        let barrier = SleepTestBarrier()
+        fixture.recorder.stopBarrier = barrier
+
+        model.quitIsWaitingForSave()
+        let quit = Task { await model.finalizeBeforeQuit() }
+        await barrier.waitUntilEntered()
+        #expect(await waitUntil { model.savingTakesLong })
+
+        await barrier.release()
+        await quit.value
+        #expect(model.workflowState == .saved)
+        #expect(!model.savingTakesLong)
+    }
+
+    private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+}
+
+/// A recovery pass the test holds until `finish(with:)`.
+private actor HeldRecoveryPass {
+    private(set) var runs = 0
+    private(set) var wasToldToStop = false
+    private var held = true
+    private var waiter: CheckedContinuation<[RecordingRecoveryResult], Never>?
+
+    func run(_ shouldStop: @Sendable () -> Bool) async -> [RecordingRecoveryResult] {
+        runs += 1
+        guard held else { return [] }
+        let results = await withCheckedContinuation { waiter = $0 }
+        wasToldToStop = shouldStop()
+        return results
+    }
+
+    /// Ends the held pass; later passes return at once.
+    func finish(with results: [RecordingRecoveryResult]) {
+        held = false
+        waiter?.resume(returning: results)
+        waiter = nil
+    }
+}
+
 @MainActor
 private final class SleepFixture {
     let folder: URL

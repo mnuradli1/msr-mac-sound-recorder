@@ -26,6 +26,25 @@ enum RecordingDetailTab: String, CaseIterable, Identifiable {
 /// A dismissible message about library or AI activity (rename, delete,
 /// import, export, summaries, a recording saved while the user was elsewhere).
 /// Kept apart from `workflowState`, which belongs to the capture session.
+/// Set once, read from any thread: tells work that cannot be interrupted
+/// to stop before its next step.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+}
+
 struct ActivityNotice: Equatable, Identifiable {
     let id = UUID()
     var severity: AppNoticeSeverity
@@ -272,6 +291,39 @@ final class AppViewModel: ObservableObject {
     private var transcriptionJobsGeneration = 0
     /// Library filesystem work done off the main actor (see `refreshLibrary`).
     private let libraryLoader = LibraryLoader()
+
+    // MARK: Recovery pass and long saves (the ways out)
+
+    /// The recovery pass. Tests replace it with one they can hold.
+    var recoveryRunner: @Sendable (URL, @escaping @Sendable () -> Bool) async throws -> [RecordingRecoveryResult] = { folder, shouldStop in
+        try await RecordingRecoveryService(folderURL: folder).recoverInterruptedRecordings(shouldStop: shouldStop)
+    }
+    /// How long a pass runs before "Skip Recovery" is offered. The usual
+    /// pass at launch finds nothing and ends well before this.
+    var recoverySkipOfferDelay: Duration = .seconds(3)
+    /// A recovery pass is taking a while: "Skip Recovery" frees Record.
+    @Published private(set) var canSkipRecovery = false
+    /// A pass is running, awaited or skipped. A skipped pass still finishes
+    /// the session it is on; no other pass starts until it has returned.
+    private var recoveryPassAlive = false
+    private var recoveryGeneration = 0
+    private var recoveryStop: StopFlag?
+    /// The caller waiting for the current pass; `skipRecovery` resumes it with nothing.
+    private var recoveryWait: (generation: Int, continuation: CheckedContinuation<Result<[RecordingRecoveryResult], Error>?, Never>)?
+    private var recoverySkipOfferTask: Task<Void, Never>?
+    private var stateBeforeRecovery: RecordingWorkflowState = .ready
+
+    /// How long a save runs (120 s), or a quit waits for one (30 s), before
+    /// the way out is offered. Nothing is stopped when the time is up.
+    var savingLongNoticeDelay: Duration = .seconds(120)
+    var quitWaitNoticeDelay: Duration = .seconds(30)
+    /// A save is taking long: the window says so and offers to quit. A save
+    /// cannot be stopped halfway inside the app; quitting can, because the
+    /// next launch recovers the recording from what the save wrote down.
+    @Published private(set) var savingTakesLong = false
+    private var savingLongNoticeTask: Task<Void, Never>?
+    /// Asks before quitting during a save (set by the app delegate).
+    var quitWhileSavingHandler: (() -> Void)?
     /// A library load has been reading the recordings folder for
     /// `libraryStallNoticeDelay` (an unmounted or sleeping volume). Only said,
     /// not worked around: every library file operation shares one lock
@@ -551,11 +603,15 @@ final class AppViewModel: ObservableObject {
         if workflowState.isPaused {
             return "Save"
         }
+        if canSkipRecovery {
+            return "Skip Recovery"
+        }
         return nil
     }
 
     var secondaryRecordingButtonSystemImage: String {
-        workflowState.isPaused ? "checkmark.circle" : "pause.circle"
+        if canSkipRecovery { return "forward.end" }
+        return workflowState.isPaused ? "checkmark.circle" : "pause.circle"
     }
 
     var canUseSecondaryRecordingAction: Bool {
@@ -565,7 +621,7 @@ final class AppViewModel: ObservableObject {
         if workflowState.isPaused {
             return canSavePausedRecording
         }
-        return false
+        return canSkipRecovery
     }
 
     var primaryAction: RecordingPrimaryAction {
@@ -1761,6 +1817,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func useSecondaryRecordingAction() async {
+        if canSkipRecovery {
+            skipRecovery()
+            return
+        }
         await performRecordingAction {
             if self.isRecording {
                 await self.pauseCurrentRecording(reason: .manual)
@@ -1771,13 +1831,15 @@ final class AppViewModel: ObservableObject {
     }
 
     func recoverInterruptedRecordings() async {
-        guard !recordingActionInFlight,
+        guard !recordingActionInFlight, !recoveryPassAlive,
               RecordingInteractionPolicy.canRecoverInterruptedRecordings(during: workflowState) else { return }
         let previousState = workflowState
         workflowState = .recovering
         statusMessage = "Checking interrupted recordings"
+        // Skipped (`skipRecovery` has already put the state back): nothing to report.
+        guard let outcome = await runRecoveryPass(restoring: previousState) else { return }
         do {
-            let results = try await RecordingRecoveryService(folderURL: recordingsFolderURL).recoverInterruptedRecordings()
+            let results = try outcome.get()
             // Nothing recovered and the folder is as last loaded (the usual
             // launch): the library `bootstrap` just loaded is still current.
             let folder = library().folderURL
@@ -1823,6 +1885,123 @@ final class AppViewModel: ObservableObject {
             recoveryNoticeSeverity = .error
             statusMessage = recoveryMessage
         }
+    }
+
+    /// Runs one recovery pass and waits for it, or for `skipRecovery`
+    /// (`nil`). The pass is not tied to the wait: skipped, it still ends on
+    /// its own (`recoveryPassEnded`).
+    private func runRecoveryPass(restoring previousState: RecordingWorkflowState) async -> Result<[RecordingRecoveryResult], Error>? {
+        recoveryGeneration += 1
+        let generation = recoveryGeneration
+        stateBeforeRecovery = previousState
+        let stop = StopFlag()
+        recoveryStop = stop
+        recoveryPassAlive = true
+        let folder = recordingsFolderURL
+        let runner = recoveryRunner
+        let pass = Task.detached { () -> Result<[RecordingRecoveryResult], Error> in
+            do {
+                return .success(try await runner(folder) { stop.isStopped })
+            } catch {
+                return .failure(error)
+            }
+        }
+        Task { @MainActor [weak self] in
+            let outcome = await pass.value
+            self?.recoveryPassEnded(outcome, generation: generation)
+        }
+        let offerDelay = recoverySkipOfferDelay
+        recoverySkipOfferTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: offerDelay)
+            guard !Task.isCancelled, let self, self.recoveryWait?.generation == generation else { return }
+            self.canSkipRecovery = true
+            self.recoveryMessage = self.L("Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens.")
+            self.recoveryNoticeSeverity = .info
+        }
+        // The two tasks above start only once this one waits (same actor).
+        let outcome = await withCheckedContinuation { continuation in
+            recoveryWait = (generation, continuation)
+        }
+        endRecoverySkipOffer()
+        return outcome
+    }
+
+    private func endRecoverySkipOffer() {
+        recoverySkipOfferTask?.cancel()
+        recoverySkipOfferTask = nil
+        if canSkipRecovery { canSkipRecovery = false }
+    }
+
+    /// "Skip Recovery": Record is free at once. The pass is told to stop
+    /// before its next session; the one it is on is finished, not cut.
+    func skipRecovery() {
+        guard workflowState == .recovering, let wait = recoveryWait else { return }
+        recoveryWait = nil
+        recoveryStop?.stop()
+        endRecoverySkipOffer()
+        // Here, not when the waiting caller resumes: Record is free at once.
+        let previous = stateBeforeRecovery
+        workflowState = previous == .recovering ? (selectedRecording == nil ? .ready : .saved) : previous
+        recoveryMessage = L("Recovery skipped. What is left is recovered the next time MSR opens.")
+        recoveryNoticeSeverity = .info
+        statusMessage = recoveryMessage
+        wait.continuation.resume(returning: nil)
+    }
+
+    private func recoveryPassEnded(_ outcome: Result<[RecordingRecoveryResult], Error>, generation: Int) {
+        recoveryPassAlive = false
+        recoveryStop = nil
+        if let wait = recoveryWait, wait.generation == generation {
+            recoveryWait = nil
+            wait.continuation.resume(returning: outcome)
+            return
+        }
+        // Skipped earlier and only now at rest. What it finished is in the
+        // folder: list it and say so. The session, the selection and the
+        // workflow state belong to whatever the user did since.
+        let recovered = ((try? outcome.get()) ?? []).compactMap(\.recording)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshLibrary()
+            guard let first = recovered.first else { return }
+            self.activityNotice = ActivityNotice(
+                severity: .success,
+                message: self.L("Interrupted recording recovered: %@", first.displayName),
+                openRecordingID: first.id
+            )
+        }
+    }
+
+    // MARK: A save that takes long
+
+    /// Arms the "still saving" notice. Nothing is stopped when it fires.
+    private func startSavingLongNotice(after delay: Duration) {
+        guard !savingTakesLong, savingLongNoticeTask == nil else { return }
+        savingLongNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.savingLongNoticeTask = nil
+            self.savingTakesLong = true
+        }
+    }
+
+    private func endSavingLongNotice() {
+        savingLongNoticeTask?.cancel()
+        savingLongNoticeTask = nil
+        if savingTakesLong { savingTakesLong = false }
+    }
+
+    /// A quit is waiting for the session to be saved (`finalizeBeforeQuit`):
+    /// the way out is offered sooner than for a save alone.
+    func quitIsWaitingForSave() {
+        savingLongNoticeTask?.cancel()
+        savingLongNoticeTask = nil
+        startSavingLongNotice(after: quitWaitNoticeDelay)
+    }
+
+    /// "Quit…" in the still-saving notice.
+    func requestQuitWhileSaving() {
+        quitWhileSavingHandler?()
     }
 
     func suspendForSystemSleep() async {
@@ -2047,6 +2226,8 @@ final class AppViewModel: ObservableObject {
         workflowState = .finalizing(source: source)
         statusMessage = "Finalizing recording"
         stopRecordingTimer()
+        startSavingLongNotice(after: savingLongNoticeDelay)
+        defer { endSavingLongNotice() }
 
         do {
             var finalizedClock = clock
@@ -2058,6 +2239,7 @@ final class AppViewModel: ObservableObject {
             try manifestStore().save(finalizingManifest)
             currentSessionManifest = finalizingManifest
             if wasRecording, let temporaryAudioURL = activeTemporaryAudioURL {
+                statusMessage = "Saving: closing the capture"
                 do {
                     try await recorder.stop()
                 } catch where recoveryMessageIsCaptureFailure
@@ -2095,6 +2277,7 @@ final class AppViewModel: ObservableObject {
                 finalTemporaryURL = onlySegment
             } else {
                 finalTemporaryURL = try makeFinalTemporaryAudioURL()
+                statusMessage = "Saving: joining the segments"
                 let requestedQuality: RecordingQuality = currentSessionManifest?.effectiveRecordingQuality ?? settings.recordingQuality
                 let writtenQuality: RecordingQuality = try await AudioTrackMixer.concatenateToSingleM4A(
                     inputs: segmentURLs, outputURL: finalTemporaryURL, quality: requestedQuality)
@@ -2104,6 +2287,7 @@ final class AppViewModel: ObservableObject {
                     currentSessionManifest?.recordingQuality = writtenQuality
                 }
             }
+            statusMessage = "Saving: checking the audio"
             // The same decode yields the review waveform, cached next to the
             // recording below so its first selection needs no analysis.
             let (confidenceReport, reviewWaveform) = try await RecordingConfidenceAnalyzer.analyzeWithWaveform(
@@ -2133,6 +2317,7 @@ final class AppViewModel: ObservableObject {
             let activeDuration = finalizedClock.activeDuration(at: endedAt)
             let finalRecordingID = currentSessionManifest?.finalRecordingID
             let excludedApplications = currentSessionManifest?.excludedApplications
+            statusMessage = "Saving: adding to the library"
             let recording = try await libraryLoader.run {
                 let recording = try recordingLibrary.finishRecording(
                     temporaryAudioURL: finalTemporaryURL,
@@ -3926,15 +4111,28 @@ final class AppViewModel: ObservableObject {
     }
 
     /// Snapshot runs only, in memory (`MSR_UI_SNAPSHOT_BUSY`, a list of
-    /// `summary`, `folder`, `notes`): the selected recording's summary in
-    /// flight, the recordings folder not responding, "Save all" in progress
-    /// on a notes folder that does not answer.
+    /// `summary`, `folder`, `notes`, `saving`, `recovery`): the selected
+    /// recording's summary in flight, the recordings folder not responding,
+    /// "Save all" in progress on a notes folder that does not answer, a save
+    /// that takes long, a recovery pass that can be skipped.
     func applyBusySnapshotOverride(_ kinds: String) {
         let kinds = Set(kinds.split(separator: ",").map(String.init))
         if kinds.contains("summary"), let id = selectedRecording?.id {
             _ = beginSummaryRun(id, provider: .openAI)
         }
         if kinds.contains("folder") { recordingsFolderNotResponding = true }
+        if kinds.contains("saving") {
+            workflowState = .finalizing(source: selectedSource)
+            statusMessage = "Saving: joining the segments"
+            savingTakesLong = true
+        }
+        if kinds.contains("recovery") {
+            workflowState = .recovering
+            statusMessage = "Checking interrupted recordings"
+            canSkipRecovery = true
+            recoveryMessage = L("Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens.")
+            recoveryNoticeSeverity = .info
+        }
         // `notes` is applied with the notes folder (`applyNotesSnapshotOverridesIfRequested`).
     }
 
