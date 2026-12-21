@@ -18,6 +18,9 @@ struct MSRMeetingRecorderApp: App {
                     viewModel.quitWhileSavingHandler = { [weak applicationDelegate] in
                         applicationDelegate?.quitWhileSaving()
                     }
+                    viewModel.savingTakesLongHandler = { [weak applicationDelegate] in
+                        applicationDelegate?.handBackQuitWaitingForSave()
+                    }
                     UISnapshotCapture.prepareIfRequested(viewModel: viewModel)
                     viewModel.startLocalAPI()
                     await viewModel.bootstrap()
@@ -289,11 +292,12 @@ private final class MainWindowTaggerView: NSView {
 extension MSRApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let viewModel else { return .terminateNow }
-        // A second Quit while the first waits for the save, a Quit while a
-        // save has been running for long, or "Quit…" in the still-saving
-        // notice: the way out of a save that never ends. The next launch
-        // recovers the recording. "Keep Saving" leaves a first Quit waiting
-        // (its pending reply still ends the app).
+        // A Quit while a save has been running for long, "Quit…" in the
+        // still-saving notice, or a second Quit (from the Dock or a script;
+        // the keyboard and the window do not reach the app while a reply is
+        // pending) while the first waits for the save: the way out of a save
+        // that never ends. The next launch recovers the recording. "Keep
+        // Saving" changes nothing: the app still quits when the save is done.
         if isFinalizingBeforeQuit || viewModel.savingTakesLong || quitWithoutWaiting {
             guard quitWithoutWaiting || Self.confirmQuitWhileSaving(viewModel) else { return .terminateCancel }
             quitWithoutWaiting = true
@@ -327,10 +331,29 @@ extension MSRApplicationDelegate {
             // Finalizing may have changed notes again (a saved recording).
             _ = viewModel.prepareNotesForQuit()
             await viewModel.finishNotesBeforeQuit()
-            self.isFinalizingBeforeQuit = false
-            NSApp.reply(toApplicationShouldTerminate: true)
+            if self.isFinalizingBeforeQuit {
+                self.isFinalizingBeforeQuit = false
+                NSApp.reply(toApplicationShouldTerminate: true)
+            } else if self.quitsWhenSaved {
+                // The Quit was handed back while the save ran long.
+                self.quitsWhenSaved = false
+                self.quitWithoutWaiting = true
+                Self.requestTermination()
+            }
         }
         return .terminateLater
+    }
+
+    /// The save a Quit waits for is taking long. While the reply is pending
+    /// the app answers neither the keyboard nor its window, so the way out
+    /// the notice offers could not be used: the Quit is handed back (the
+    /// window works again) and carried out when the save is done.
+    func handBackQuitWaitingForSave() {
+        guard isFinalizingBeforeQuit, !quitWithoutWaiting else { return }
+        isFinalizingBeforeQuit = false
+        quitsWhenSaved = true
+        viewModel?.quitsWhenSaved = true
+        NSApp.reply(toApplicationShouldTerminate: false)
     }
 
     private static var isAutomatedRun: Bool {

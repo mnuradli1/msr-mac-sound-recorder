@@ -269,17 +269,34 @@ extension UIScenarioRunner {
 // MARK: - Quit while a save never ends
 
 extension UIScenarioRunner {
-    /// `MSR_UI_SCENARIO=quit-while-saving` with `MSR_FAKE_RECORDER_HOLD_STOP=1`
+    /// `MSR_UI_SCENARIO=quit-while-saving` with `MSR_FAKE_RECORDER_HOLD_STOP=N`
     /// and `MSR_UI_SCENARIO_QUIT_ANSWER=quit`: starts a recording, stops it
     /// (the save then never ends), and quits the way a user would
     /// (`scripts/quit_while_saving_test.sh` runs each path and then checks
-    /// that the next launch recovers exactly one recording):
-    /// - `MSR_UI_SCENARIO_QUIT_PATH=notice` (default): waits for the
-    ///   still-saving notice and uses its "Quit…".
+    /// that the next launch recovers the recording).
+    /// `MSR_UI_SCENARIO_QUIT_PATH`:
+    /// - `notice` (default): waits for the still-saving notice and uses its
+    ///   "Quit…".
     /// - `late-quit`: waits for the notice, then quits as from the menu.
+    /// - `late-key-quit`: waits for the notice, then sends ⌘Q as a key event.
     /// - `second-quit`: quits as from the menu at once (that Quit waits for
-    ///   the save), then quits again. If the second Quit does not end the
-    ///   process, falls back to the notice and reports `secondQuitEnded: false`.
+    ///   the save and is handed back when the notice shows), then quits again.
+    /// - `key-quit`: as `second-quit`, with ⌘Q as a key event for the second.
+    /// - `early-second-quit`: the second Quit arrives while the first is
+    ///   still pending (as one from the Dock or a script can).
+    /// - `slow-save` (with `MSR_FAKE_RECORDER_HOLD_SECONDS`): quits once; the
+    ///   Quit is handed back when the notice shows, and the app must quit by
+    ///   itself when the save is done, with the recording saved.
+    /// If the second Quit does not end the process within 5 s, falls back to
+    /// the notice and reports `secondQuitEnded: false`.
+    ///
+    /// `MSR_UI_SCENARIO_HOLD_LIBRARY=1` (with `MSR_FAKE_RECORDER_HOLD_STOP=2`):
+    /// the worst case for the quit path. One recording is saved normally
+    /// first; once the second save hangs, another thread takes the library
+    /// lock for good (a folder that stopped answering in the middle of a
+    /// library operation) and editor text is left unsaved. The quit must
+    /// still go through.
+    ///
     /// The process must exit by itself; if it has not after 15 s, prints
     /// `{"quit":"error",…}` and exits 1.
     static func runQuitWhileSaving(viewModel: AppViewModel, environment: [String: String]) async {
@@ -290,17 +307,49 @@ extension UIScenarioRunner {
         viewModel.savingLongNoticeDelay = .milliseconds(500)
         viewModel.quitWaitNoticeDelay = .milliseconds(500)
         let path = environment["MSR_UI_SCENARIO_QUIT_PATH"] ?? "notice"
+        if path == "early-second-quit" { viewModel.quitWaitNoticeDelay = .seconds(60) }
+        let holdsLibrary = environment["MSR_UI_SCENARIO_HOLD_LIBRARY"] == "1"
+        if holdsLibrary {
+            await viewModel.startRecording()
+            try? await Task.sleep(for: .seconds(1))
+            await viewModel.stopRecording()
+            guard viewModel.selectedRecording != nil, !viewModel.isRecording else {
+                emitLine(["quit": "error", "reason": "the first recording was not saved: \(viewModel.statusMessage)"])
+                exit(1)
+            }
+        }
         await viewModel.startRecording()
         guard viewModel.isRecording else {
             emitLine(["quit": "error", "reason": "recording did not start: \(viewModel.statusMessage)"])
             exit(1)
         }
         try? await Task.sleep(for: .seconds(1))
-        if path == "second-quit" {
+
+        /// The save hangs in the recorder from here on: now the library goes too.
+        func holdLibraryIfAsked() async {
+            guard holdsLibrary else { return }
+            await withCheckedContinuation { (held: CheckedContinuation<Void, Never>) in
+                Thread.detachNewThread {
+                    LibraryIO.begin()
+                    held.resume()
+                    while true { Thread.sleep(forTimeInterval: 3_600) }
+                }
+            }
+            viewModel.transcriptText = "Speaker 1:\nTyped while the save was stuck."
+            viewModel.userEditedTranscript()
+            emitLine(["quit": "library-held", "unsavedEdits": viewModel.hasUnsavedEdits])
+        }
+
+        if path == "slow-save" {
             MSRApplicationDelegate.requestTermination()
             try? await Task.sleep(for: .seconds(1))
-            emitLine(["quit": "second", "status": viewModel.statusMessage, "savingTakesLong": viewModel.savingTakesLong])
+            emitLine(["quit": "waiting", "path": path, "status": viewModel.statusMessage, "quitsWhenSaved": viewModel.quitsWhenSaved])
+        } else if ["second-quit", "key-quit", "early-second-quit"].contains(path) {
             MSRApplicationDelegate.requestTermination()
+            try? await Task.sleep(for: .seconds(1))
+            await holdLibraryIfAsked()
+            emitLine(["quit": "second", "path": path, "status": viewModel.statusMessage, "quitsWhenSaved": viewModel.quitsWhenSaved])
+            if path == "key-quit" { postCommandQ() } else { MSRApplicationDelegate.requestTermination() }
             try? await Task.sleep(for: .seconds(5))
             emitLine(["quit": "fallback", "secondQuitEnded": false])
             viewModel.requestQuitWhileSaving()
@@ -313,16 +362,29 @@ extension UIScenarioRunner {
                 emitLine(["quit": "error", "reason": "the still-saving notice never showed: \(viewModel.statusMessage)"])
                 exit(1)
             }
+            await holdLibraryIfAsked()
             emitLine(["quit": "requested", "path": path, "status": viewModel.statusMessage])
-            if path == "late-quit" {
-                MSRApplicationDelegate.requestTermination()
-            } else {
-                viewModel.requestQuitWhileSaving()
+            switch path {
+            case "late-quit": MSRApplicationDelegate.requestTermination()
+            case "late-key-quit": postCommandQ()
+            default: viewModel.requestQuitWhileSaving()
             }
         }
         try? await Task.sleep(for: .seconds(15))
         emitLine(["quit": "error", "reason": "the process did not exit"])
         exit(1)
+    }
+
+    /// ⌘Q as a key event in the app's own event queue: what the keyboard
+    /// sends, without the terminate call the other paths make directly.
+    private static func postCommandQ() {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: NSApp.keyWindow?.windowNumber ?? NSApp.windows.first?.windowNumber ?? 0,
+            context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12
+        ) else { return }
+        NSApp.postEvent(event, atStart: false)
     }
 }
 

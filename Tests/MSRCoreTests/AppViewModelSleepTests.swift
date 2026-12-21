@@ -454,10 +454,15 @@ struct SaveAndRecoveryExitsTests {
         let barrier = SleepTestBarrier()
         fixture.recorder.stopBarrier = barrier
 
+        // The app hands the waiting Quit back at this moment, so that the
+        // window answers again and the way out can be used.
+        var handedBack = 0
+        model.savingTakesLongHandler = { handedBack += 1 }
         model.quitIsWaitingForSave()
         let quit = Task { await model.finalizeBeforeQuit() }
         await barrier.waitUntilEntered()
         #expect(await waitUntil { model.savingTakesLong })
+        #expect(handedBack == 1)
 
         await barrier.release()
         await quit.value

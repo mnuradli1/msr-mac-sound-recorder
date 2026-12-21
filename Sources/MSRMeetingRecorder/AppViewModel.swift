@@ -322,6 +322,12 @@ final class AppViewModel: ObservableObject {
     /// next launch recovers the recording from what the save wrote down.
     @Published private(set) var savingTakesLong = false
     private var savingLongNoticeTask: Task<Void, Never>?
+    /// Called when `savingTakesLong` turns on (set by the app delegate: a
+    /// Quit that waits for the save is handed back, so the window answers
+    /// again and the way out can be used).
+    var savingTakesLongHandler: (() -> Void)?
+    /// A Quit was asked for during this save: MSR quits when it is done.
+    @Published var quitsWhenSaved = false
     /// Asks before quitting during a save (set by the app delegate).
     var quitWhileSavingHandler: (() -> Void)?
     /// A library load has been reading the recordings folder for
@@ -502,8 +508,12 @@ final class AppViewModel: ObservableObject {
         if let path = ProcessInfo.processInfo.environment["MSR_FAKE_RECORDER_CLIP"], !path.isEmpty,
            FileManager.default.fileExists(atPath: path) {
             let recorder = FileReplayRecorder(clipURL: URL(fileURLWithPath: path))
-            // `MSR_FAKE_RECORDER_HOLD_STOP=1`: a save that never ends (`quit-while-saving`).
-            recorder.holdsStopForever = ProcessInfo.processInfo.environment["MSR_FAKE_RECORDER_HOLD_STOP"] == "1"
+            // `MSR_FAKE_RECORDER_HOLD_STOP=N`: a save that never ends, from
+            // the Nth recording on (`quit-while-saving`).
+            // `MSR_FAKE_RECORDER_HOLD_SECONDS=S`: only for that long (a slow save).
+            let environment = ProcessInfo.processInfo.environment
+            recorder.holdsFromStop = environment["MSR_FAKE_RECORDER_HOLD_STOP"].flatMap { Int($0) }
+            recorder.holdSeconds = environment["MSR_FAKE_RECORDER_HOLD_SECONDS"].flatMap { Double($0) }
             return recorder
         }
         return MeetingAudioRecorder()
@@ -1372,6 +1382,20 @@ final class AppViewModel: ObservableObject {
         flushSummaryEdits()
     }
 
+    /// `flushPendingEdits()` for a quit that must not wait on a library
+    /// operation that may never return (a save stuck on a folder that
+    /// stopped answering holds the library): the text is written only if
+    /// the library is free within `limit`. Returns whether it was written
+    /// (or there was none).
+    @discardableResult
+    func flushPendingEdits(waitingForLibrary limit: TimeInterval) -> Bool {
+        guard hasUnsavedEdits else { return true }
+        guard LibraryIO.begin(before: Date().addingTimeInterval(limit)) else { return false }
+        defer { LibraryIO.end() }
+        flushPendingEdits()
+        return true
+    }
+
     /// Whether the editors hold text not written to disk yet.
     var hasUnsavedEdits: Bool {
         transcriptDirty || summaryDirty
@@ -1985,6 +2009,7 @@ final class AppViewModel: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             self.savingLongNoticeTask = nil
             self.savingTakesLong = true
+            self.savingTakesLongHandler?()
         }
     }
 
@@ -5053,8 +5078,9 @@ final class AppViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.flushTranscriptEdits()
-                self?.flushSummaryEdits()
+                // Nothing here may keep the app from ending: a quit during a
+                // save that holds the library gets past this too.
+                self?.flushPendingEdits(waitingForLibrary: 1)
                 self?.cancelAutoSummaries()
             }
         }

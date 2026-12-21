@@ -30,15 +30,7 @@ extension AppViewModel {
     /// whether the editor text was written (or there was none).
     @discardableResult
     func prepareNotesForQuitWithoutWaiting(libraryWait: TimeInterval = 1) -> Bool {
-        var written = true
-        if hasUnsavedEdits {
-            if LibraryIO.begin(before: Date().addingTimeInterval(libraryWait)) {
-                defer { LibraryIO.end() }
-                flushPendingEdits()
-            } else {
-                written = false
-            }
-        }
+        let written = flushPendingEdits(waitingForLibrary: libraryWait)
         notesSync.flushPending()
         return written
     }

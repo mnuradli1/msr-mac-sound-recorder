@@ -606,3 +606,4 @@
 "MSR is still saving. If you quit now, the recording is recovered the next time MSR opens." = "MSR masih menyimpan. Jika keluar sekarang, rekaman dipulihkan saat MSR dibuka berikutnya.";
 "Keep Saving" = "Lanjut Menyimpan";
 "Quit Now" = "Keluar Sekarang";
+"MSR quits as soon as the save is done." = "MSR keluar begitu penyimpanan selesai.";

@@ -193,9 +193,10 @@ struct ContentView: View {
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: AppNoticeSeverity.info.iconName)
                 .foregroundStyle(tone.accent)
-            Text("MSR is still saving the recording. Long recordings can take a few minutes. If it does not finish, you can quit: the recording is recovered the next time MSR opens.")
+            (Text("MSR is still saving the recording. Long recordings can take a few minutes. If it does not finish, you can quit: the recording is recovered the next time MSR opens.")
+                + Text(viewModel.quitsWhenSaved ? " " + viewModel.L("MSR quits as soon as the save is done.") : ""))
                 .foregroundStyle(Theme.textPrimary)
-                .lineLimit(3)
+                .lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Quit…") { viewModel.requestQuitWhileSaving() }
                 .controlSize(.small)

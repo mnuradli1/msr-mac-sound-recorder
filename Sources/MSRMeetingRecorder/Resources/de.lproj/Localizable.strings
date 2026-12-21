@@ -606,3 +606,4 @@
 "MSR is still saving. If you quit now, the recording is recovered the next time MSR opens." = "MSR sichert noch. Wenn Sie jetzt beenden, wird die Aufnahme beim nächsten Öffnen von MSR wiederhergestellt.";
 "Keep Saving" = "Weiter sichern";
 "Quit Now" = "Jetzt beenden";
+"MSR quits as soon as the save is done." = "MSR wird beendet, sobald die Sicherung abgeschlossen ist.";
