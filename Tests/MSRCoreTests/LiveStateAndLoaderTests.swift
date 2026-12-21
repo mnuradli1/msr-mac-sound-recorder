@@ -102,6 +102,45 @@ struct LiveStateAndLoaderTests {
         #expect(await snapshotSettles(model, folder: fixture.folder))
     }
 
+    /// A read of the recordings folder that never returns is said so, and
+    /// "Retry" reads the library again without waiting for it: the callers
+    /// of the hung load continue, and its late result changes nothing.
+    @Test(.timeLimit(.minutes(1)))
+    func aFolderThatDoesNotAnswerIsNamedAndTheLibraryCanBeReadAgain() async throws {
+        let fixture = try ModelFixture()
+        _ = try fixture.addRecording(name: "First")
+        let library = GatedLibrary(folderURL: fixture.folder)
+        let model = fixture.makeModel(library: library)
+        model.libraryStallNoticeDelay = .milliseconds(100)
+        model.loadRecordings()
+        #expect(model.recordings.map(\.displayName) == ["First"])
+
+        // The next read hangs (after reading "First" only).
+        library.armGate()
+        let hung = Task { await model.refreshLibrary() }
+        while !library.gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!model.recordingsFolderNotResponding)
+        var waited = 0
+        while !model.recordingsFolderNotResponding, waited < 400 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(model.recordingsFolderNotResponding)
+
+        _ = try fixture.addRecording(name: "Second")
+        model.retryRecordingsFolder()
+        #expect(!model.recordingsFolderNotResponding)
+        // The caller of the hung load returns once the new one has finished.
+        await hung.value
+        #expect(Set(model.recordings.map(\.displayName)) == ["First", "Second"])
+
+        // The hung read returns at last: its stale list is not applied.
+        library.gate.release()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(Set(model.recordings.map(\.displayName)) == ["First", "Second"])
+        #expect(!model.recordingsFolderNotResponding)
+    }
+
     @Test func aLoadThatReadBeforeARenameDoesNotPutTheOldTitleBack() async throws {
         let fixture = try ModelFixture()
         _ = try fixture.addRecording(name: "Before")

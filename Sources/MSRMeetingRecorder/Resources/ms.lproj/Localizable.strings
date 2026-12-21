@@ -591,3 +591,6 @@
 "Stop" = "Henti";
 "Stopped. Saved notes for %d of %d recordings to the folder." = "Dihentikan. Nota untuk %d daripada %d rakaman disimpan ke folder.";
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Folder nota tidak bertindak balas. Nota disimpan apabila folder bertindak balas semula; anda juga boleh memilih folder lain.";
+"The recordings folder is not responding." = "Folder rakaman tidak bertindak balas.";
+"The recordings folder is not responding. The list shows what was read last." = "Folder rakaman tidak bertindak balas. Senarai menunjukkan yang terakhir dibaca.";
+"Choose Another Folder…" = "Pilih Folder Lain…";
