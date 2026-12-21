@@ -586,3 +586,5 @@
 "Cancel this transcription?" = "¿Cancelar esta transcripción?";
 "Keep transcribing" = "Seguir transcribiendo";
 "The recording is being sent to the provider. If the upload has finished, it may still be billed." = "La grabación se está enviando al proveedor. Si la subida ya terminó, puede que se facture igualmente.";
+"Summary cancelled" = "Resumen cancelado";
+"Cancel summary" = "Cancelar resumen";

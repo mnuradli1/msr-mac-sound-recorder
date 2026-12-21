@@ -208,7 +208,13 @@ final class AppViewModel: ObservableObject {
     /// The text model each in-flight summary uses, for the Summary panel header.
     private var summarizingProviders: [UUID: TextModelProvider] = [:]
     /// In-flight auto-summary tasks, cancelled when the app quits.
-    private var autoSummaryTasks: [UUID: Task<Void, Never>] = [:]
+    /// The task writing each recording's summary (manual or automatic), so
+    /// it can be cancelled.
+    private var summaryTasks: [UUID: Task<Void, Never>] = [:]
+    /// The run each entry of `summarizingRecordingIDs` belongs to. A run that
+    /// was cancelled (and maybe started again) no longer holds the token, so
+    /// its late reply writes nothing and its unwind clears nothing.
+    private var summaryRunTokens: [UUID: UUID] = [:]
 
     private let settingsStore = UserDefaultsSettingsStore()
     private let billingPauseStore: BillingPauseStore
@@ -2499,15 +2505,30 @@ final class AppViewModel: ObservableObject {
         // Tracked per recording (`summarizingRecordingIDs`), never in
         // `workflowState`: a summary can run while recording.
         statusMessage = L("Summarizing with %@", provider.displayName)
-        summarizingRecordingIDs.insert(targetID)
-        summarizingProviders[targetID] = provider
-        defer {
-            summarizingRecordingIDs.remove(targetID)
-            summarizingProviders[targetID] = nil
+        let token = beginSummaryRun(targetID, provider: provider)
+        // Owned here, not by the view or command that asked: it survives a
+        // closed view and `cancelSummary(for:)` can end it.
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runManualSummary(of: selectedRecording, transcript: transcript, provider: provider, token: token)
         }
+        summaryTasks[targetID] = task
+        await task.value
+    }
+
+    private func runManualSummary(
+        of recording: RecordingItem,
+        transcript: String,
+        provider: TextModelProvider,
+        token: UUID
+    ) async {
+        let targetID = recording.id
+        defer { endSummaryRun(targetID, token: token) }
         do {
             let decoded = try await aiService.summarize(transcript: transcript)
-            let written = try library().writeSummary(decoded.markdown, for: selectedRecording)
+            // Cancelled while the reply was on its way: nothing is written.
+            guard !Task.isCancelled, summaryRunTokens[targetID] == token else { return }
+            let written = try library().writeSummary(decoded.markdown, for: recording)
             summaryProviderByRecording[targetID] = provider
             noteSidecarsChanged(for: written, written: [written.summaryURL])
             if RecordingInteractionPolicy.shouldApplyAsyncResult(targetID: targetID, selectedID: self.selectedRecording?.id) {
@@ -2521,8 +2542,53 @@ final class AppViewModel: ObservableObject {
             }
             reportLibraryOutcome(.success(L("Summary ready via %@", provider.displayName)))
         } catch {
+            // A cancelled run already said so (`cancelSummary`).
+            guard !Task.isCancelled, summaryRunTokens[targetID] == token, !Self.isCancellation(error) else { return }
             reportLibraryOutcome(.failure(SummaryErrorMessage.message(for: error)))
         }
+    }
+
+    // MARK: - Summary runs
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// Marks `recordingID` as being summarized and returns the run's token.
+    private func beginSummaryRun(_ recordingID: UUID, provider: TextModelProvider) -> UUID {
+        let token = UUID()
+        summaryRunTokens[recordingID] = token
+        summarizingRecordingIDs.insert(recordingID)
+        summarizingProviders[recordingID] = provider
+        return token
+    }
+
+    /// Clears the "summarizing" state of `recordingID`, when run `token`
+    /// still owns it (a cancelled run does not).
+    private func endSummaryRun(_ recordingID: UUID, token: UUID) {
+        guard summaryRunTokens[recordingID] == token else { return }
+        summaryRunTokens[recordingID] = nil
+        summaryTasks[recordingID] = nil
+        summarizingRecordingIDs.remove(recordingID)
+        summarizingProviders[recordingID] = nil
+    }
+
+    /// Stops the summary being written for `recordingID` (manual or
+    /// automatic). The recording is free at once: a reply that still arrives
+    /// is dropped, and nothing is written.
+    func cancelSummary(for recordingID: UUID) {
+        guard summaryRunTokens[recordingID] != nil else { return }
+        summaryTasks[recordingID]?.cancel()
+        summaryTasks[recordingID] = nil
+        summaryRunTokens[recordingID] = nil
+        summarizingRecordingIDs.remove(recordingID)
+        summarizingProviders[recordingID] = nil
+        statusMessage = L("Summary cancelled")
+    }
+
+    func cancelSelectedSummary() {
+        guard let id = selectedRecording?.id else { return }
+        cancelSummary(for: id)
     }
 
     func copyTranscript() {
@@ -4026,30 +4092,29 @@ final class AppViewModel: ObservableObject {
         }
         // Typed-but-unsaved summary text reaches disk first, so it is kept.
         if selectedRecording?.id == recordingID { flushSummaryEdits() }
-        summarizingRecordingIDs.insert(recordingID)
-        summarizingProviders[recordingID] = provider
+        let token = beginSummaryRun(recordingID, provider: provider)
         let recordingLibrary = library()
-        autoSummaryTasks[recordingID] = Task { [weak self] in
-            defer {
-                self?.summarizingRecordingIDs.remove(recordingID)
-                self?.summarizingProviders[recordingID] = nil
-                self?.autoSummaryTasks[recordingID] = nil
-            }
+        summaryTasks[recordingID] = Task { [weak self] in
             let outcome = await TranscriptPublisher.summarize(
                 recording: recording,
                 transcript: transcript,
                 library: recordingLibrary,
                 summarizer: { text in try await service.summarize(transcript: text) }
             )
-            self?.applyAutoSummary(outcome, recordingID: recordingID, provider: provider)
+            guard let self else { return }
+            // A cancelled run (`cancelSummary`) wrote nothing and is not reported.
+            guard self.summaryRunTokens[recordingID] == token else { return }
+            self.endSummaryRun(recordingID, token: token)
+            self.applyAutoSummary(outcome, recordingID: recordingID, provider: provider)
         }
     }
 
-    /// Cancels in-flight auto-summaries (app quit); their tasks clear
-    /// `summarizingRecordingIDs` as they unwind, and so does this.
+    /// Cancels in-flight summaries (app quit): none of them writes or
+    /// reports anything afterwards.
     private func cancelAutoSummaries() {
-        for task in autoSummaryTasks.values { task.cancel() }
-        autoSummaryTasks = [:]
+        for task in summaryTasks.values { task.cancel() }
+        summaryTasks = [:]
+        summaryRunTokens = [:]
         summarizingRecordingIDs = []
         summarizingProviders = [:]
     }
