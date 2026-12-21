@@ -306,6 +306,25 @@ struct QueueNeverStuckTests {
         #expect(model.nextTranscriptionQueueWakeDate(now: Date()) == nil)
     }
 
+    private static func setWritable(_ writable: Bool, _ folder: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: writable ? 0o755 : 0o555], ofItemAtPath: folder.path)
+    }
+
+    private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+}
+
+/// The audio steps a transcription waits on end when cancelled or when the
+/// encoder has stopped. Not main-actor isolated: the AVFoundation values
+/// used here are not sendable.
+@Suite("Audio preparation never waits forever")
+struct AudioPreparationNeverStuckTests {
     /// A writer that ended while nobody was pumping (it never asks for data
     /// again) ends the wait instead of hanging the encode.
     @Test(.timeLimit(.minutes(1)))
@@ -392,18 +411,5 @@ struct QueueNeverStuckTests {
             // Either it was stopped, or it had already finished.
             #expect(thrown == nil || thrown is CancellationError)
         }
-    }
-
-    private static func setWritable(_ writable: Bool, _ folder: URL) throws {
-        try FileManager.default.setAttributes([.posixPermissions: writable ? 0o755 : 0o555], ofItemAtPath: folder.path)
-    }
-
-    private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return condition()
     }
 }
