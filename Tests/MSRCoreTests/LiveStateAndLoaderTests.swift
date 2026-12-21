@@ -102,27 +102,26 @@ struct LiveStateAndLoaderTests {
         #expect(await snapshotSettles(model, folder: fixture.folder))
     }
 
-    /// A read of the recordings folder that never returns is said so, and
-    /// "Retry" reads the library again without waiting for it: the callers
-    /// of the hung load continue, and its late result changes nothing.
+    /// A read of the recordings folder that does not return is said so, and
+    /// the notice goes away by itself once the folder answers.
     @Test(.timeLimit(.minutes(1)))
-    func aFolderThatDoesNotAnswerIsNamedAndTheLibraryCanBeReadAgain() async throws {
+    func aFolderThatDoesNotAnswerIsNamedUntilItAnswers() async throws {
         let fixture = try ModelFixture()
         _ = try fixture.addRecording(name: "First")
         let library = GatedLibrary(folderURL: fixture.folder)
         let model = fixture.makeModel(library: library)
         model.libraryStallNoticeDelay = .milliseconds(100)
         model.loadRecordings()
-        #expect(model.recordings.map(\.displayName) == ["First"])
+        #expect(!model.recordingsFolderNotResponding)
 
-        // The next read hangs (after reading "First" only).
+        // A quick load is never flagged, however short the limit.
+        await model.refreshLibrary()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!model.recordingsFolderNotResponding)
+
+        // The next read hangs.
         library.armGate()
-        let hungLoad = Task { await model.refreshLibrary() }
-        let hungLoadDone = DoneFlag()
-        Task {
-            await hungLoad.value
-            hungLoadDone.value = true
-        }
+        let load = Task { await model.refreshLibrary() }
         while !library.gate.entered { try await Task.sleep(for: .milliseconds(5)) }
         #expect(!model.recordingsFolderNotResponding)
         var waited = 0
@@ -132,22 +131,10 @@ struct LiveStateAndLoaderTests {
         }
         #expect(model.recordingsFolderNotResponding)
 
-        _ = try fixture.addRecording(name: "Second")
-        model.retryRecordingsFolder()
-        #expect(!model.recordingsFolderNotResponding)
-        // The caller of the hung load returns once the new one has finished.
-        waited = 0
-        while !hungLoadDone.value, waited < 400 {
-            try await Task.sleep(for: .milliseconds(10))
-            waited += 1
-        }
-        #expect(hungLoadDone.value)
-        #expect(Set(model.recordings.map(\.displayName)) == ["First", "Second"])
-
-        // The hung read returns at last: its stale list is not applied.
         library.gate.release()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(Set(model.recordings.map(\.displayName)) == ["First", "Second"])
+        await load.value
+        #expect(!model.recordingsFolderNotResponding)
+        try await Task.sleep(for: .milliseconds(250))
         #expect(!model.recordingsFolderNotResponding)
     }
 
@@ -395,11 +382,6 @@ private final class ModelFixture {
             startedAt: Date(), endedAt: Date().addingTimeInterval(5)
         )
     }
-}
-
-@MainActor
-private final class DoneFlag {
-    var value = false
 }
 
 /// A `RecordingLibrary` whose next `loadRecordings()` (once armed) blocks on

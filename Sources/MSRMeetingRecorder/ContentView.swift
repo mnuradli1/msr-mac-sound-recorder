@@ -184,24 +184,16 @@ struct ContentView: View {
     }
 
     /// The recordings folder does not answer (an unmounted or sleeping
-    /// volume): says so and offers the two ways on.
+    /// volume): says so and what to do. It clears itself when the folder answers.
     private var folderNotRespondingBanner: some View {
         let tone: Tone = AppNoticeSeverity.warning.tone
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: AppNoticeSeverity.warning.iconName)
                 .foregroundStyle(tone.accent)
-            Text("The recordings folder is not responding. The list shows what was read last.")
+            Text("The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers.")
                 .foregroundStyle(Theme.textPrimary)
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry") { viewModel.retryRecordingsFolder() }
-                .controlSize(.small)
-                .fixedSize()
-                .accessibilityIdentifier("msr.notice.folder.retry")
-            Button("Choose Another Folder…") { viewModel.chooseRecordingsFolder() }
-                .controlSize(.small)
-                .fixedSize()
-                .accessibilityIdentifier("msr.notice.folder.choose")
         }
         .font(.system(size: 12.5, weight: .medium))
         .padding(.vertical, 8)

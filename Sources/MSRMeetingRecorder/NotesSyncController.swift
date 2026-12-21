@@ -134,6 +134,9 @@ final class NotesSyncController: ObservableObject {
     private var workerGeneration = 0
     private var stallTask: Task<Void, Never>?
     private var inFlightID: UUID?
+    /// The note that was being written when "Save all" was stopped, with the
+    /// count so far: its result corrects the "Stopped" message.
+    private var stoppedBulkTail: (id: UUID, written: Int, total: Int)?
 
     private struct PendingWrite {
         var recording: RecordingItem
@@ -225,6 +228,9 @@ final class NotesSyncController: ObservableObject {
         for id in queue where pending[id]?.mode == .bulk { pending[id] = nil }
         queue.removeAll { pending[$0] == nil }
         let written = bulkWritten
+        stoppedBulkTail = inFlightID.flatMap { id in
+            bulkIDs.contains(id) ? (id: id, written: written, total: progress.total) : nil
+        }
         bulkIDs = []
         bulkProgress = nil
         onEvent?(.bulkStopped(written: written, total: progress.total))
@@ -243,6 +249,7 @@ final class NotesSyncController: ObservableObject {
         worker = nil
         if let id = inFlightID { finishBulkItem(id, wrote: false) }
         inFlightID = nil
+        stoppedBulkTail = nil
         if queue.isEmpty { notifyIdleIfNeeded() } else { startWorkerIfNeeded() }
     }
 
@@ -292,6 +299,7 @@ final class NotesSyncController: ObservableObject {
         self.settings = settings
         guard !recordings.isEmpty else { return }
         bulkIDs = Set(recordings.map(\.id))
+        stoppedBulkTail = nil
         bulkWritten = 0
         bulkProgress = BulkProgress(done: 0, total: recordings.count)
         onEvent?(.bulkProgress(done: 0, total: recordings.count))
@@ -496,7 +504,12 @@ final class NotesSyncController: ObservableObject {
             saveState()
             lastWrittenFileName = fileName
             wrote = true
-            onEvent?(.wrote(recordingID: id, fileName: fileName, mode: write.mode))
+            if let tail = stoppedBulkTail, tail.id == id {
+                // The last note of a stopped "Save all": counted, not announced on its own.
+                onEvent?(.bulkStopped(written: tail.written + 1, total: tail.total))
+            } else {
+                onEvent?(.wrote(recordingID: id, fileName: fileName, mode: write.mode))
+            }
         case .detached(let record), .noteMissing(let record):
             state[folder, id] = record
             saveState()
@@ -521,6 +534,7 @@ final class NotesSyncController: ObservableObject {
             retryTask = nil
             onEvent?(.recovered)
         }
+        if stoppedBulkTail?.id == id { stoppedBulkTail = nil }
         finishBulkItem(id, wrote: wrote)
     }
 

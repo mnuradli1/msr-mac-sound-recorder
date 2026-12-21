@@ -246,6 +246,8 @@ struct BusyStatesNeverStuckTests {
         #expect(fixture.files(in: fixture.vault) == ["A.md"])
         #expect(controller.record(for: a.id) != nil)
         #expect(controller.record(for: b.id) == nil)
+        // The note that was being written is counted, not announced on its own.
+        #expect(fixture.events.last == .bulkStopped(written: 1, total: 3))
 
         // Saved again: the note MSR wrote is recognised, not duplicated.
         controller.saveNow(a, settings: fixture.settings)

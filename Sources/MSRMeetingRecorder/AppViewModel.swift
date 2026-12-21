@@ -271,20 +271,21 @@ final class AppViewModel: ObservableObject {
     /// background load are dropped when memory changed (a job was saved) since.
     private var transcriptionJobsGeneration = 0
     /// Library filesystem work done off the main actor (see `refreshLibrary`).
-    /// Replaced by a fresh one when the folder stopped answering
-    /// (`resetLibraryLoader`): an actor blocked in a file read never gets to
-    /// the jobs queued behind it.
-    private var libraryLoader = LibraryLoader()
-    /// A library load has been waiting on the recordings folder for
-    /// `libraryStallNoticeDelay` (an unmounted or sleeping volume).
+    private let libraryLoader = LibraryLoader()
+    /// A library load has been reading the recordings folder for
+    /// `libraryStallNoticeDelay` (an unmounted or sleeping volume). Only said,
+    /// not worked around: every library file operation shares one lock
+    /// (`LibraryIO`), so nothing else can read or write the library until
+    /// the folder answers.
     @Published private(set) var recordingsFolderNotResponding = false
-    /// How long a load may take before the folder counts as not responding.
+    /// How long a load may read before the folder counts as not responding.
     /// Tests shorten it.
     var libraryStallNoticeDelay: Duration = .seconds(15)
     private var libraryStallTask: Task<Void, Never>?
-    /// The loads awaiting the loader, by ticket: `resetLibraryLoader` resumes
-    /// them (with nothing) so their callers are not left waiting forever.
-    private var libraryLoadsInFlight: [UUID: CheckedContinuation<LibraryLoadResult?, Never>] = [:]
+    /// Loads asked of the loader, and those of them it has started reading
+    /// (a load queued behind other loader work is not timed).
+    private var libraryLoadsAsked: Set<UUID> = []
+    private var libraryLoadsReading: Set<UUID> = []
     /// Bumped by every library load, sync or async; a background load whose
     /// generation is no longer current when it finishes is dropped.
     private var libraryLoadGeneration = 0
@@ -1081,10 +1082,8 @@ final class AppViewModel: ObservableObject {
             if !onlyWhenIdle { newestRequiredLibraryLoadGeneration = generation }
             let jobsGeneration = transcriptionJobsGeneration
             let mutations = libraryMutationCounter
-            let loaded = await loadLibraryOffMain(folderSnapshot: folderSnapshot, beforeLoad: beforeLoad)
-            // Given up on (the folder did not answer, `resetLibraryLoader`)
-            // or superseded: the newer load is the one to wait for.
-            guard let result = loaded, generation == libraryLoadGeneration else {
+            let result = await loadLibraryOffMain(folderSnapshot: folderSnapshot, beforeLoad: beforeLoad)
+            guard generation == libraryLoadGeneration else {
                 // Superseded: wait for the newer load instead.
                 if completedLibraryLoadGeneration < generation {
                     await withCheckedContinuation { libraryLoadWaiters.append((generation, $0)) }
@@ -1108,30 +1107,35 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    /// One load on the loader, awaited through a ticket so the wait can be
-    /// given up (`nil`) when the folder does not answer.
+    /// One load on the loader. While it reads, a watch flags a folder that
+    /// does not answer (`recordingsFolderNotResponding`).
     private func loadLibraryOffMain(
         folderSnapshot: LibraryFolderSnapshot?,
         beforeLoad: (@Sendable () -> Void)?
-    ) async -> LibraryLoadResult? {
-        let loader = libraryLoader
-        let recordingLibrary = library()
-        let jobsFolder = recordingsFolderURL
+    ) async -> LibraryLoadResult {
         let ticket = UUID()
-        startLibraryStallWatchIfNeeded()
-        return await withCheckedContinuation { continuation in
-            libraryLoadsInFlight[ticket] = continuation
-            Task { [weak self] in
-                let result = await loader.load(
-                    library: recordingLibrary,
-                    jobsFolder: jobsFolder,
-                    folderSnapshot: folderSnapshot,
-                    beforeLoad: beforeLoad
-                )
-                // Already given up on: the late result is dropped.
-                self?.libraryLoadsInFlight.removeValue(forKey: ticket)?.resume(returning: result)
+        libraryLoadsAsked.insert(ticket)
+        let result = await libraryLoader.load(
+            library: library(),
+            jobsFolder: recordingsFolderURL,
+            folderSnapshot: folderSnapshot,
+            beforeLoad: { [weak self] in
+                // On the loader, as this load starts: timed from here.
+                Task { @MainActor [weak self] in self?.libraryLoadStartedReading(ticket) }
+                beforeLoad?()
             }
-        }
+        )
+        libraryLoadsAsked.remove(ticket)
+        libraryLoadsReading.remove(ticket)
+        libraryFolderAnswered()
+        return result
+    }
+
+    private func libraryLoadStartedReading(_ ticket: UUID) {
+        // Already finished (a quick load): nothing to time.
+        guard libraryLoadsAsked.contains(ticket) else { return }
+        libraryLoadsReading.insert(ticket)
+        startLibraryStallWatchIfNeeded()
     }
 
     private func startLibraryStallWatchIfNeeded() {
@@ -1141,40 +1145,24 @@ final class AppViewModel: ObservableObject {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.libraryStallTask = nil
-            guard !self.libraryLoadsInFlight.isEmpty else { return }
+            guard !self.libraryLoadsReading.isEmpty else { return }
             self.recordingsFolderNotResponding = true
             self.statusMessage = self.L("The recordings folder is not responding.")
         }
     }
 
-    /// Gives up on the loads waiting on a folder that does not answer and
-    /// uses a fresh loader from now on. Their callers continue; whatever the
-    /// old loader still returns is dropped.
-    private func resetLibraryLoader() {
-        libraryLoader = LibraryLoader()
+    /// A load returned: the folder answers. A load still reading gets a
+    /// watch of its own.
+    private func libraryFolderAnswered() {
         libraryStallTask?.cancel()
         libraryStallTask = nil
-        recordingsFolderNotResponding = false
-        let waiting = libraryLoadsInFlight
-        libraryLoadsInFlight = [:]
-        for continuation in waiting.values { continuation.resume(returning: nil) }
-    }
-
-    /// "Try Again" in the folder-not-responding notice: reads the library
-    /// again without waiting for the read that hangs.
-    func retryRecordingsFolder() {
-        resetLibraryLoader()
-        Task { await refreshLibrary() }
+        if recordingsFolderNotResponding { recordingsFolderNotResponding = false }
+        if !libraryLoadsReading.isEmpty { startLibraryStallWatchIfNeeded() }
     }
 
     /// Records that load `generation` finished and resumes the superseded
     /// callers it satisfies.
     private func completeLibraryLoad(_ generation: Int) {
-        // The folder answered. Loads still waiting get a watch of their own.
-        libraryStallTask?.cancel()
-        libraryStallTask = nil
-        if recordingsFolderNotResponding { recordingsFolderNotResponding = false }
-        if !libraryLoadsInFlight.isEmpty { startLibraryStallWatchIfNeeded() }
         completedLibraryLoadGeneration = max(completedLibraryLoadGeneration, generation)
         let ready = libraryLoadWaiters.filter { $0.generation <= completedLibraryLoadGeneration }
         libraryLoadWaiters.removeAll { $0.generation <= completedLibraryLoadGeneration }
@@ -1572,8 +1560,6 @@ final class AppViewModel: ObservableObject {
                 settings.recordingsFolderBookmark = bookmark
                 saveSettings()
                 restartLocalAPIIfFolderChanged()
-                // Reads of the previous folder that never returned are given up on.
-                if recordingsFolderNotResponding { resetLibraryLoader() }
                 Task { await refreshLibrary() }
             } catch {
                 if gainedScope { url.stopAccessingSecurityScopedResource() }
