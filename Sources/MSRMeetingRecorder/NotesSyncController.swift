@@ -20,6 +20,8 @@ enum NotesSyncEvent: Equatable {
     /// "Save all existing notes…" progress and result.
     case bulkProgress(done: Int, total: Int)
     case bulkFinished(written: Int, total: Int)
+    /// "Save all existing notes…" was stopped before every note was written.
+    case bulkStopped(written: Int, total: Int)
 }
 
 /// Why notes cannot be written right now.
@@ -56,6 +58,11 @@ final class NotesSyncController: ObservableObject {
         var loadsSavedFolder: Bool
         /// How long a missing note must stay missing (across two writes) before it is detached.
         var missingGraceInterval: TimeInterval = NotesSyncPolicy.missingGraceInterval
+        /// How long one note write may run before the folder counts as not
+        /// responding (an unmounted or sleeping volume).
+        var writeStallInterval: Duration = .seconds(30)
+        /// Performs one write (tests substitute one that blocks).
+        var writer: @Sendable (NotesWriteJob) -> NotesWriteOutcome = { NotesWriter.perform($0) }
 
         static let bookmarkDefaultsKey = "app.msr.notesFolderBookmark"
 
@@ -97,6 +104,10 @@ final class NotesSyncController: ObservableObject {
     /// Why writes are failing, while they keep failing ("needs attention").
     @Published private(set) var attention: NotesSyncFailure?
     @Published private(set) var bulkProgress: BulkProgress?
+    /// A note write has been running longer than `writeStallInterval`: the
+    /// folder does not answer. Later notes wait behind it until it does, or
+    /// until another folder is chosen.
+    @Published private(set) var folderNotResponding = false
     /// File name of the most recent note written.
     @Published private(set) var lastWrittenFileName: String?
 
@@ -118,6 +129,11 @@ final class NotesSyncController: ObservableObject {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var bulkIDs: Set<UUID> = []
     private var bulkWritten = 0
+    /// Bumped when a worker is left behind (`abandonStalledWorker`): that
+    /// worker stops taking from the queue and its late write is only recorded.
+    private var workerGeneration = 0
+    private var stallTask: Task<Void, Never>?
+    private var inFlightID: UUID?
 
     private struct PendingWrite {
         var recording: RecordingItem
@@ -177,6 +193,7 @@ final class NotesSyncController: ObservableObject {
         if attention != nil {
             attention = nil
         }
+        abandonStalledWorker()
     }
 
     func clearFolder(persist: Bool = true) {
@@ -191,6 +208,35 @@ final class NotesSyncController: ObservableObject {
         failed = [:]
         retryTask?.cancel()
         retryTask = nil
+        abandonStalledWorker()
+    }
+
+    /// "Stop" during "Save all existing notes…": the notes not written yet
+    /// are dropped. The one being written finishes and is recorded as usual.
+    func cancelBulk() {
+        guard let progress = bulkProgress else { return }
+        for id in queue where pending[id]?.mode == .bulk { pending[id] = nil }
+        queue.removeAll { pending[$0] == nil }
+        let written = bulkWritten
+        bulkIDs = []
+        bulkProgress = nil
+        onEvent?(.bulkStopped(written: written, total: progress.total))
+        notifyIdleIfNeeded()
+    }
+
+    /// The folder was changed while a write to the old one hangs: that worker
+    /// is left behind (what it wrote is still recorded when it returns) and
+    /// a new one takes the queue.
+    private func abandonStalledWorker() {
+        guard folderNotResponding else { return }
+        workerGeneration += 1
+        stallTask?.cancel()
+        stallTask = nil
+        folderNotResponding = false
+        worker = nil
+        if let id = inFlightID { finishBulkItem(id, wrote: false) }
+        inFlightID = nil
+        if queue.isEmpty { notifyIdleIfNeeded() } else { startWorkerIfNeeded() }
     }
 
     private static func bookmark(for url: URL) -> Data? {
@@ -335,21 +381,52 @@ final class NotesSyncController: ObservableObject {
 
     private func startWorkerIfNeeded() {
         guard worker == nil else { return }
+        let generation = workerGeneration
         worker = Task { [weak self] in
-            await self?.drainQueue()
+            await self?.drainQueue(generation)
         }
     }
 
-    private func drainQueue() async {
+    private func drainQueue(_ generation: Int) async {
         loadStateIfNeeded()
-        while !queue.isEmpty {
+        while generation == workerGeneration, !queue.isEmpty {
             let id = queue.removeFirst()
             guard let write = pending.removeValue(forKey: id) else { continue }
-            await perform(write)
+            await perform(write, generation: generation)
         }
+        guard generation == workerGeneration else { return }
         await stateSaveChain?.value
+        guard generation == workerGeneration else { return }
         worker = nil
         notifyIdleIfNeeded()
+    }
+
+    /// Flags the folder as not responding when the write that is starting
+    /// has not returned after `writeStallInterval`.
+    private func startStallWatch(_ generation: Int) {
+        stallTask?.cancel()
+        let interval = configuration.writeStallInterval
+        stallTask = Task { [weak self] in
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled, let self, generation == self.workerGeneration else { return }
+            self.folderNotResponding = true
+        }
+    }
+
+    /// A write that returned after its worker was left behind: what it put
+    /// in the folder is recorded (so the next save does not write a second
+    /// copy); nothing else about it is reported.
+    private func recordLate(_ outcome: NotesWriteOutcome, recordingID id: UUID, folder: URL) {
+        switch outcome {
+        case .wrote(let record, _), .detached(let record), .noteMissing(let record):
+            state[folder, id] = record
+            saveState()
+        case .conflict(let record, _, _, _):
+            state[folder, id] = record
+            saveState()
+        case .skipped, .recordingGone, .failed:
+            break
+        }
     }
 
     private func notifyIdleIfNeeded() {
@@ -359,7 +436,7 @@ final class NotesSyncController: ObservableObject {
         for waiter in waiters { waiter.resume() }
     }
 
-    private func perform(_ write: PendingWrite) async {
+    private func perform(_ write: PendingWrite, generation: Int) async {
         let id = write.recording.id
         guard let folderURL else {
             finishBulkItem(id, wrote: false)
@@ -383,7 +460,18 @@ final class NotesSyncController: ObservableObject {
             timeZone: configuration.timeZone,
             missingGraceInterval: configuration.missingGraceInterval
         )
-        let outcome: NotesWriteOutcome = await Task.detached(priority: .utility) { NotesWriter.perform(job) }.value
+        let writer = configuration.writer
+        inFlightID = id
+        startStallWatch(generation)
+        let outcome: NotesWriteOutcome = await Task.detached(priority: .utility) { writer(job) }.value
+        guard generation == workerGeneration else {
+            recordLate(outcome, recordingID: id, folder: folderURL)
+            return
+        }
+        inFlightID = nil
+        stallTask?.cancel()
+        stallTask = nil
+        if folderNotResponding { folderNotResponding = false }
         apply(outcome, for: write, folder: folderURL)
     }
 

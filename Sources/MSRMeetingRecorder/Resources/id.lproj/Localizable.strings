@@ -588,3 +588,6 @@
 "The recording is being sent to the provider. If the upload has finished, it may still be billed." = "Rekaman sedang dikirim ke penyedia. Jika unggahan sudah selesai, rekaman mungkin tetap ditagih.";
 "Summary cancelled" = "Ringkasan dibatalkan";
 "Cancel summary" = "Batalkan ringkasan";
+"Stop" = "Hentikan";
+"Stopped. Saved notes for %d of %d recordings to the folder." = "Dihentikan. Catatan untuk %d dari %d rekaman tersimpan ke folder.";
+"The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Folder catatan tidak merespons. Catatan disimpan saat folder merespons lagi; Anda juga dapat memilih folder lain.";

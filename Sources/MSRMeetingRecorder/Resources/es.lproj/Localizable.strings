@@ -588,3 +588,6 @@
 "The recording is being sent to the provider. If the upload has finished, it may still be billed." = "La grabación se está enviando al proveedor. Si la subida ya terminó, puede que se facture igualmente.";
 "Summary cancelled" = "Resumen cancelado";
 "Cancel summary" = "Cancelar resumen";
+"Stop" = "Detener";
+"Stopped. Saved notes for %d of %d recordings to the folder." = "Detenido. Se guardaron las notas de %d de %d grabaciones en la carpeta.";
+"The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "La carpeta de notas no responde. Las notas se guardan cuando vuelva a responder; también puede elegir otra carpeta.";
