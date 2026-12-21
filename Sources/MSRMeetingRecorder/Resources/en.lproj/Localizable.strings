@@ -593,7 +593,6 @@
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder.";
 "The recordings folder is not responding." = "The recordings folder is not responding.";
 "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers.";
-"Skip Recovery" = "Skip Recovery";
 "Recovery skipped. What is left is recovered the next time MSR opens." = "Recovery skipped. What is left is recovered the next time MSR opens.";
 "Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens." = "Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens.";
 "Interrupted recording recovered: %@" = "Interrupted recording recovered: %@";

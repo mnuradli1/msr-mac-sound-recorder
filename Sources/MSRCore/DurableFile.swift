@@ -58,6 +58,11 @@ public enum LibraryIO {
     /// `serialized` for a whole function body: `LibraryIO.begin(); defer { LibraryIO.end() }`.
     public static func begin() { lock.lock() }
     public static func end() { lock.unlock() }
+
+    /// `begin()` that gives up at `limit`: `false` when another thread still
+    /// holds the lock then (nothing to `end()`). For the one caller that must
+    /// not wait on a library operation that may never return: quitting.
+    public static func begin(before limit: Date) -> Bool { lock.lock(before: limit) }
 }
 
 /// What this process's own writes left on disk: each file's `FileStamp`

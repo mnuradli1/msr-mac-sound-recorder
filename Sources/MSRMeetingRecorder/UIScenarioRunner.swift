@@ -40,6 +40,8 @@ enum UIScenarioRunner {
             await runSoak(viewModel: viewModel, environment: environment)
         case "quit-while-recording":
             await runQuitWhileRecording(viewModel: viewModel, environment: environment)
+        case "quit-while-saving":
+            await runQuitWhileSaving(viewModel: viewModel, environment: environment)
         case "ui-walkthrough":
             await UIWalkthrough.run(viewModel: viewModel)
         case "ui-walkthrough-empty":
@@ -261,6 +263,66 @@ extension UIScenarioRunner {
             "needsFinalize": viewModel.needsFinalizeBeforeQuit
         ])
         MSRApplicationDelegate.requestTermination()
+    }
+}
+
+// MARK: - Quit while a save never ends
+
+extension UIScenarioRunner {
+    /// `MSR_UI_SCENARIO=quit-while-saving` with `MSR_FAKE_RECORDER_HOLD_STOP=1`
+    /// and `MSR_UI_SCENARIO_QUIT_ANSWER=quit`: starts a recording, stops it
+    /// (the save then never ends), and quits the way a user would
+    /// (`scripts/quit_while_saving_test.sh` runs each path and then checks
+    /// that the next launch recovers exactly one recording):
+    /// - `MSR_UI_SCENARIO_QUIT_PATH=notice` (default): waits for the
+    ///   still-saving notice and uses its "Quit…".
+    /// - `late-quit`: waits for the notice, then quits as from the menu.
+    /// - `second-quit`: quits as from the menu at once (that Quit waits for
+    ///   the save), then quits again. If the second Quit does not end the
+    ///   process, falls back to the notice and reports `secondQuitEnded: false`.
+    /// The process must exit by itself; if it has not after 15 s, prints
+    /// `{"quit":"error",…}` and exits 1.
+    static func runQuitWhileSaving(viewModel: AppViewModel, environment: [String: String]) async {
+        viewModel.settingsPersistenceSuspended = true
+        viewModel.settings.autoTranscribe = false
+        viewModel.settings.autoTitle = false
+        viewModel.settings.autoSummarize = false
+        viewModel.savingLongNoticeDelay = .milliseconds(500)
+        viewModel.quitWaitNoticeDelay = .milliseconds(500)
+        let path = environment["MSR_UI_SCENARIO_QUIT_PATH"] ?? "notice"
+        await viewModel.startRecording()
+        guard viewModel.isRecording else {
+            emitLine(["quit": "error", "reason": "recording did not start: \(viewModel.statusMessage)"])
+            exit(1)
+        }
+        try? await Task.sleep(for: .seconds(1))
+        if path == "second-quit" {
+            MSRApplicationDelegate.requestTermination()
+            try? await Task.sleep(for: .seconds(1))
+            emitLine(["quit": "second", "status": viewModel.statusMessage, "savingTakesLong": viewModel.savingTakesLong])
+            MSRApplicationDelegate.requestTermination()
+            try? await Task.sleep(for: .seconds(5))
+            emitLine(["quit": "fallback", "secondQuitEnded": false])
+            viewModel.requestQuitWhileSaving()
+        } else {
+            Task { await viewModel.stopRecording() }
+            for _ in 0..<100 where !viewModel.savingTakesLong {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard viewModel.savingTakesLong else {
+                emitLine(["quit": "error", "reason": "the still-saving notice never showed: \(viewModel.statusMessage)"])
+                exit(1)
+            }
+            emitLine(["quit": "requested", "path": path, "status": viewModel.statusMessage])
+            if path == "late-quit" {
+                MSRApplicationDelegate.requestTermination()
+            } else {
+                viewModel.requestQuitWhileSaving()
+            }
+        }
+        try? await Task.sleep(for: .seconds(15))
+        emitLine(["quit": "error", "reason": "the process did not exit"])
+        exit(1)
     }
 }
 

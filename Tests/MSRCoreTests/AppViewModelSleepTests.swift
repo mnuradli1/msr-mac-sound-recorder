@@ -316,7 +316,7 @@ struct SaveAndRecoveryExitsTests {
         #expect(!model.canToggleRecording)
         #expect(!model.canSkipRecovery)
         #expect(await waitUntil { model.canSkipRecovery })
-        #expect(model.secondaryRecordingButtonTitle == "Skip Recovery")
+        #expect(model.secondaryRecordingButtonTitle == "Skip")
         #expect(model.canUseSecondaryRecordingAction)
 
         await model.useSecondaryRecordingAction()
@@ -465,6 +465,35 @@ struct SaveAndRecoveryExitsTests {
         #expect(!model.savingTakesLong)
     }
 
+    /// "Quit Now" while the save holds the library (a folder that hangs in
+    /// "adding to the library"): the quit does not wait on it. Unsaved
+    /// editor text is written when the library is free in time.
+    @Test(.timeLimit(.minutes(1)))
+    func quittingDuringASaveNeverWaitsOnTheLibrary() async throws {
+        let fixture = try await SleepFixture()
+        let model = fixture.model
+        await model.startRecording()
+        await model.stopRecording()
+        let recording = try #require(model.selectedRecording)
+        model.transcriptText = "Speaker 1:\nTyped before quitting."
+        model.userEditedTranscript()
+        #expect(model.hasUnsavedEdits)
+
+        let holder = LibraryLockHolder()
+        holder.hold()
+        let started = Date()
+        let written = model.prepareNotesForQuitWithoutWaiting(libraryWait: 0.2)
+        #expect(!written)
+        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(model.hasUnsavedEdits)
+        #expect(!FileManager.default.fileExists(atPath: recording.transcriptURL.path))
+
+        holder.release()
+        #expect(model.prepareNotesForQuitWithoutWaiting(libraryWait: 5))
+        #expect(!model.hasUnsavedEdits)
+        #expect(try String(contentsOf: recording.transcriptURL, encoding: .utf8) == "Speaker 1:\nTyped before quitting.")
+    }
+
     private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -472,6 +501,32 @@ struct SaveAndRecoveryExitsTests {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return condition()
+    }
+}
+
+/// Holds `LibraryIO` on a thread of its own, as a library operation that
+/// does not return would.
+private final class LibraryLockHolder: @unchecked Sendable {
+    private let held = DispatchSemaphore(value: 0)
+    private let done = DispatchSemaphore(value: 0)
+    private let released = DispatchSemaphore(value: 0)
+
+    /// Returns once the lock is held.
+    func hold() {
+        Thread.detachNewThread { [held, done, released] in
+            LibraryIO.begin()
+            held.signal()
+            done.wait()
+            LibraryIO.end()
+            released.signal()
+        }
+        held.wait()
+    }
+
+    /// Returns once the lock is free again.
+    func release() {
+        done.signal()
+        released.wait()
     }
 }
 

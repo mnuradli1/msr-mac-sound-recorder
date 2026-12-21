@@ -593,7 +593,6 @@
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "La carpeta de notas no responde. Las notas se guardan cuando vuelva a responder; también puede elegir otra carpeta.";
 "The recordings folder is not responding." = "La carpeta de grabaciones no responde.";
 "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "La carpeta de grabaciones no responde. Si está en una unidad externa o de red, compruebe que esté conectada. La lista se actualiza cuando la carpeta responde.";
-"Skip Recovery" = "Omitir recuperación";
 "Recovery skipped. What is left is recovered the next time MSR opens." = "Recuperación omitida. Lo pendiente se recupera la próxima vez que se abra MSR.";
 "Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens." = "Recuperando una grabación interrumpida. Para grabar ahora, omítalo: lo pendiente se recupera la próxima vez que se abra MSR.";
 "Interrupted recording recovered: %@" = "Grabación interrumpida recuperada: %@";

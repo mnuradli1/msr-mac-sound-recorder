@@ -24,6 +24,25 @@ extension AppViewModel {
         return !notesSync.isIdle
     }
 
+    /// Quit, step 1 while a save is in flight (it may hold the library and
+    /// never let go): as `prepareNotesForQuit`, but unsaved editor text is
+    /// written only if the library is free within `libraryWait`. Returns
+    /// whether the editor text was written (or there was none).
+    @discardableResult
+    func prepareNotesForQuitWithoutWaiting(libraryWait: TimeInterval = 1) -> Bool {
+        var written = true
+        if hasUnsavedEdits {
+            if LibraryIO.begin(before: Date().addingTimeInterval(libraryWait)) {
+                defer { LibraryIO.end() }
+                flushPendingEdits()
+            } else {
+                written = false
+            }
+        }
+        notesSync.flushPending()
+        return written
+    }
+
     /// Quit, step 2: waits for the note writes, at most `timeout` (a slow or
     /// unreachable folder never holds the quit longer). Returns whether
     /// everything was written.

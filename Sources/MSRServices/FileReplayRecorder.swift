@@ -35,6 +35,10 @@ public final class FileReplayRecorder: AudioRecording, @unchecked Sendable {
     private var outputURL: URL?
     private var levelTask: Task<Void, Never>?
 
+    /// Scripted runs of a save that never ends: `stop()` writes the audio
+    /// (as a capture that was running has) and then never returns.
+    public var holdsStopForever = false
+
     public init(clipURL: URL) {
         self.clipURL = clipURL
     }
@@ -104,5 +108,8 @@ public final class FileReplayRecorder: AudioRecording, @unchecked Sendable {
             try fileManager.removeItem(at: destination)
         }
         try fileManager.copyItem(at: clipURL, to: destination)
+        while holdsStopForever {
+            try? await Task.sleep(for: .seconds(3_600))
+        }
     }
 }

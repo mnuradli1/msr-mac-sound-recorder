@@ -298,10 +298,10 @@ final class AppViewModel: ObservableObject {
     var recoveryRunner: @Sendable (URL, @escaping @Sendable () -> Bool) async throws -> [RecordingRecoveryResult] = { folder, shouldStop in
         try await RecordingRecoveryService(folderURL: folder).recoverInterruptedRecordings(shouldStop: shouldStop)
     }
-    /// How long a pass runs before "Skip Recovery" is offered. The usual
+    /// How long a pass runs before "Skip" is offered. The usual
     /// pass at launch finds nothing and ends well before this.
     var recoverySkipOfferDelay: Duration = .seconds(3)
-    /// A recovery pass is taking a while: "Skip Recovery" frees Record.
+    /// A recovery pass is taking a while: "Skip" frees Record.
     @Published private(set) var canSkipRecovery = false
     /// A pass is running, awaited or skipped. A skipped pass still finishes
     /// the session it is on; no other pass starts until it has returned.
@@ -501,7 +501,10 @@ final class AppViewModel: ObservableObject {
     private static func makeDefaultRecorder() -> AudioRecording {
         if let path = ProcessInfo.processInfo.environment["MSR_FAKE_RECORDER_CLIP"], !path.isEmpty,
            FileManager.default.fileExists(atPath: path) {
-            return FileReplayRecorder(clipURL: URL(fileURLWithPath: path))
+            let recorder = FileReplayRecorder(clipURL: URL(fileURLWithPath: path))
+            // `MSR_FAKE_RECORDER_HOLD_STOP=1`: a save that never ends (`quit-while-saving`).
+            recorder.holdsStopForever = ProcessInfo.processInfo.environment["MSR_FAKE_RECORDER_HOLD_STOP"] == "1"
+            return recorder
         }
         return MeetingAudioRecorder()
     }
@@ -604,7 +607,7 @@ final class AppViewModel: ObservableObject {
             return "Save"
         }
         if canSkipRecovery {
-            return "Skip Recovery"
+            return "Skip"
         }
         return nil
     }
@@ -1932,7 +1935,7 @@ final class AppViewModel: ObservableObject {
         if canSkipRecovery { canSkipRecovery = false }
     }
 
-    /// "Skip Recovery": Record is free at once. The pass is told to stop
+    /// "Skip" during recovery: Record is free at once. The pass is told to stop
     /// before its next session; the one it is on is finished, not cut.
     func skipRecovery() {
         guard workflowState == .recovering, let wait = recoveryWait else { return }

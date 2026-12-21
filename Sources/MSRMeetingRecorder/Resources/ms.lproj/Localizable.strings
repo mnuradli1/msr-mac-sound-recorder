@@ -593,7 +593,6 @@
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Folder nota tidak bertindak balas. Nota disimpan apabila folder bertindak balas semula; anda juga boleh memilih folder lain.";
 "The recordings folder is not responding." = "Folder rakaman tidak bertindak balas.";
 "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "Folder rakaman tidak bertindak balas. Jika folder berada pada pemacu luaran atau rangkaian, semak sama ada ia bersambung. Senarai dikemas kini apabila folder bertindak balas.";
-"Skip Recovery" = "Langkau Pemulihan";
 "Recovery skipped. What is left is recovered the next time MSR opens." = "Pemulihan dilangkau. Selebihnya dipulihkan apabila MSR dibuka semula.";
 "Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens." = "Memulihkan rakaman yang terganggu. Untuk merakam sekarang, langkau: selebihnya dipulihkan apabila MSR dibuka semula.";
 "Interrupted recording recovered: %@" = "Rakaman yang terganggu dipulihkan: %@";

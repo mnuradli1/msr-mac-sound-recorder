@@ -66,8 +66,12 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         // files that appear after this point belong to that recording and
         // are never taken for leftovers.
         let presentAtStart = Set((try? fileManager.contentsOfDirectory(atPath: folderURL.path)) ?? [])
+        // Told to stop while those two reads were waiting (a slow folder):
+        // they may already show the next recording. Nothing is acted on.
+        if shouldStop() { return results }
         removeAbandonedFinalFiles(presentAtStart)
-        results.append(contentsOf: quarantineUnreadableManifests(loaded: sessionManifests, store: manifestStore))
+        results.append(contentsOf: quarantineUnreadableManifests(
+            loaded: sessionManifests, store: manifestStore, presentAtStart: presentAtStart))
         // Each manifest and leftover file is isolated: one bad session never blocks the rest.
         for manifest in sessionManifests {
             if shouldStop() { return results }
@@ -103,7 +107,10 @@ public final class RecordingRecoveryService: @unchecked Sendable {
     /// The joined audio of a save that was interrupted before it was
     /// published (`.final-<id>.m4a`, written from segments that are all still
     /// in place). Recovery joins the segments again, so the file is only
-    /// dead weight, up to the size of the whole recording.
+    /// dead weight, up to the size of the whole recording. (A publication
+    /// cut short after its journal was written is finished by the library
+    /// from that file when it is still there, and from the segments by this
+    /// pass when it is not: one recording either way.)
     private func removeAbandonedFinalFiles(_ names: Set<String>) {
         for name in names where name.hasPrefix(".final-") && name.hasSuffix(".m4a") {
             try? fileManager.removeItem(at: folderURL.appendingPathComponent(name))
@@ -457,7 +464,8 @@ public final class RecordingRecoveryService: @unchecked Sendable {
     /// (their segment files stay for the leftover pass). Manifests written by a newer app version are left alone.
     private func quarantineUnreadableManifests(
         loaded: [RecordingSessionManifest],
-        store: RecordingSessionManifestStore
+        store: RecordingSessionManifestStore,
+        presentAtStart: Set<String>
     ) -> [RecordingRecoveryResult] {
         let loadedIDs = Set(loaded.map(\.id))
         let urls = (try? fileManager.contentsOfDirectory(at: folderURL, includingPropertiesForKeys: nil, options: [])) ?? []
@@ -465,6 +473,7 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         let suffix = ".json"
         return urls
             .filter { RecordingSessionManifestStore.isManifestFileName($0.lastPathComponent) }
+            .filter { presentAtStart.contains($0.lastPathComponent) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             .compactMap { url -> RecordingRecoveryResult? in
                 let name = url.lastPathComponent
