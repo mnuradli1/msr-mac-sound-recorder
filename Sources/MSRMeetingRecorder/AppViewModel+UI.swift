@@ -154,9 +154,9 @@ extension AppViewModel {
     }
 
     private static let holdTimeFormatter: DateFormatter = {
+        // The same clock format as the queue row ("retrying at 14:05").
         let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
+        formatter.dateFormat = "HH:mm"
         return formatter
     }()
 

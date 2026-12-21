@@ -3768,6 +3768,32 @@ final class AppViewModel: ObservableObject {
         billingNotice = L(TranscriptionErrorMessage.billingMessage)
     }
 
+    /// Snapshot runs only, in memory: the selected recording queued and held
+    /// for `kind` (`offline`, `retry` or `storage`), to capture each held state.
+    func applyQueueHoldSnapshotOverride(_ kind: String) {
+        guard let selectedRecording else { return }
+        var job = TranscriptionJob.queue(
+            recordingID: selectedRecording.id,
+            recordingName: selectedRecording.displayName,
+            audioFileName: selectedRecording.audioURL.lastPathComponent,
+            provider: settings.provider
+        )
+        switch kind {
+        case "offline":
+            job.nextAttemptAt = Date().addingTimeInterval(600)
+            networkAvailable = false
+        case "retry":
+            job.nextAttemptAt = Date().addingTimeInterval(600)
+        case "storage":
+            transcriptionQueueStorageBackoffUntil = Date().addingTimeInterval(600)
+        default:
+            return
+        }
+        var jobs: [TranscriptionJob] = transcriptionJobs.filter { $0.recordingID != selectedRecording.id }
+        jobs.insert(job, at: 0)
+        setTranscriptionJobs(jobs)
+    }
+
     /// "Waiting for network · retrying at 14:05".
     func waitingForRetryText(retryAt: Date) -> String {
         let formatter = DateFormatter()

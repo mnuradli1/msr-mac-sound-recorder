@@ -210,8 +210,12 @@ struct QueueNeverStuckTests {
         #expect(model.canRunPrimaryButton)
         #expect(!model.isPrimaryActionBusy)
         #expect(model.queueHoldDetail(.missingCredential).contains("ElevenLabs"))
+        // The queue is asked to run and leaves the held job alone.
+        model.wakeTranscriptionsWaitingForRetry()
         try await Task.sleep(for: .milliseconds(300))
         #expect(fixture.stub.requestCount(path: fixture.transcriptionPath) == 0)
+        #expect(model.job(for: recording.id)?.status == .queued)
+        #expect(model.activeTranscriptionJob == nil)
 
         // Cancel from the detail view, for a job that would otherwise wait.
         model.select(dropped)
