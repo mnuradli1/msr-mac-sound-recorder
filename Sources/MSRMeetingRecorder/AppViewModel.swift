@@ -636,9 +636,11 @@ final class AppViewModel: ObservableObject {
     }
 
     /// Looks up, once per provider with a queued job, whether its key exists
-    /// now. Called where the answer can change or is acted on (the job list
-    /// was set, the queue is about to pick, keys were saved or removed),
-    /// never while rendering.
+    /// now. Called where the queue acts on the answer (it is about to pick a
+    /// job) and where keys were saved or removed; never while rendering, and
+    /// not when job files are merely loaded (loading must not read the
+    /// Keychain). A provider the queue has not looked at yet counts as
+    /// having a key: its job shows "Queued" until the queue looks.
     private func refreshQueueCredentials() {
         let providers = Set(transcriptionJobs.filter { $0.status == .queued }.map(\.provider))
         guard !providers.isEmpty else { return }
@@ -4127,7 +4129,6 @@ final class AppViewModel: ObservableObject {
     private func setTranscriptionJobs(_ loaded: [TranscriptionJob]) {
         let jobs = settlingStoppedJobs(in: loaded)
         transcriptionJobs = jobs
-        refreshQueueCredentials()
         if let selectedRecording {
             selectedTranscriptionJob = jobs.first { $0.recordingID == selectedRecording.id }
         } else {

@@ -205,6 +205,9 @@ struct QueueNeverStuckTests {
         await model.refreshLibrary()
         model.select(recording)
         #expect(await waitUntil { model.job(for: recording.id)?.status == .queued })
+        // Loading job files does not look up keys; the queue does when it runs.
+        #expect(model.selectedRecordingQueueHold == .none)
+        model.wakeTranscriptionsWaitingForRetry()
         #expect(model.selectedRecordingQueueHold == .missingCredential)
         #expect(model.transcriptionStatusText(for: recording) == "Needs API key")
         #expect(model.jobStatusText(for: try #require(model.job(for: recording.id))) == "Needs API key")
