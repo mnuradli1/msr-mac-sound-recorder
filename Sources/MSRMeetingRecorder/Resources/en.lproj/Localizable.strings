@@ -571,3 +571,15 @@
 "Notes in %@ are already up to date." = "Notes in %@ are already up to date.";
 "No notes to save: the recording has no transcript or summary yet." = "No notes to save: the recording has no transcript or summary yet.";
 "Replacing edits the transcript text: Read mode then shows it without timestamps or jump to audio." = "Replacing edits the transcript text: Read mode then shows it without timestamps or jump to audio.";
+"Add API key" = "Add API key";
+"Retry now" = "Retry now";
+"Needs API key" = "Needs API key";
+"Storage problem" = "Storage problem";
+"Add the %@ API key in Settings. The transcription starts once the key is saved." = "Add the %@ API key in Settings. The transcription starts once the key is saved.";
+"The transcription starts when the connection is back." = "The transcription starts when the connection is back.";
+"The upload failed before it was sent. It is retried automatically at %@." = "The upload failed before it was sent. It is retried automatically at %@.";
+"The transcription queue could not be saved to the recordings folder. Check the folder, then press Retry now." = "The transcription queue could not be saved to the recordings folder. Check the folder, then press Retry now.";
+"The transcription stopped before anything was sent. Press Retry to try again." = "The transcription stopped before anything was sent. Press Retry to try again.";
+"The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again." = "The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again.";
+"Could not save the transcription queue: %@" = "Could not save the transcription queue: %@";
+"The transcription queue could not be saved, so nothing was sent." = "The transcription queue could not be saved, so nothing was sent.";

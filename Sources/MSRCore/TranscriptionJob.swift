@@ -76,6 +76,8 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
 
     /// Shown (localized at display time) for a job the app quit on after its
     /// upload had started.
+    public static let stoppedBeforeUploadMessage = "The transcription stopped before anything was sent. Press Retry to try again."
+    public static let stoppedAfterUploadMessage = "The transcription stopped after the upload started. It may have been transcribed and billed. Press Retry to send it again."
     public static let interruptedAfterUploadMessage = "The app quit while the provider was processing this recording. It may have been transcribed and billed. Press Retry to send it again."
 
     public init(
@@ -365,6 +367,30 @@ public struct TranscriptionJob: Codable, Equatable, Sendable {
         usedUncompressedAudioFallback = false
         audioPreparationWarning = nil
         errorMessage = "The app closed while this job was running; it was queued again."
+    }
+
+    /// The queue's worker ended while this job still said `.running` (its
+    /// last state could not be saved, or the attempt returned without one):
+    /// nothing is working on it any more, so it must not keep saying so.
+    /// A transcript already received is re-queued (published from disk, no
+    /// provider call). Everything else fails and waits for the user's Retry;
+    /// it is never re-sent automatically, because after the upload started
+    /// the provider may have transcribed and billed it.
+    public mutating func markStoppedUnexpectedly(at date: Date = Date()) {
+        guard status == .running else { return }
+        if transcriptContentSHA256 != nil {
+            markInterruptedIfRunning(at: date)
+            return
+        }
+        if uploadStartedAt != nil || uploadCompletedAt != nil {
+            markFailed(
+                Self.stoppedAfterUploadMessage,
+                failureKind: TranscriptionFailureKind.interruptedAfterUpload.rawValue,
+                at: date
+            )
+        } else {
+            markFailed(Self.stoppedBeforeUploadMessage, failureKind: TranscriptionFailureKind.other.rawValue, at: date)
+        }
     }
 
     public mutating func markCancelled(at date: Date = Date()) {

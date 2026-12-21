@@ -339,8 +339,21 @@ final class AppViewModel: ObservableObject {
     var playbackMuted = false {
         didSet { audioPlayer?.volume = playbackMuted ? 0 : 1 }
     }
-    /// Sleeps until the earliest automatic transcription retry is due.
+    /// Sleeps until the queue has something to do again: the earliest
+    /// automatic retry, the end of a billing pause, or of a storage backoff.
     private var transcriptionQueueWakeTask: Task<Void, Never>?
+    /// The job the queue worker is on right now (set before it is saved as
+    /// running, cleared when its attempt returned).
+    private var activeTranscriptionJobID: UUID?
+    /// Jobs this process started. One that still says `.running` while it is
+    /// not the active job has no worker: `settlingStoppedJobs` ends it.
+    private var startedTranscriptionJobIDs: Set<UUID> = []
+    /// A job's state could not be saved: the queue starts nothing until this
+    /// time (or a user action), instead of looping over a job it cannot
+    /// record, which could send the same recording again and again.
+    @Published private(set) var transcriptionQueueStorageBackoffUntil: Date?
+    /// How long the queue waits after a failed save. Tests shorten it.
+    var transcriptionStorageBackoff: TimeInterval = 5 * 60
     private var networkPathMonitor: NWPathMonitor?
     /// The last connectivity reported by `networkPathMonitor` (`true` until it reports).
     private(set) var networkAvailable = true
@@ -537,8 +550,12 @@ final class AppViewModel: ObservableObject {
     var primaryActionTitle: String {
         switch primaryAction {
         case .transcribe:
-            if selectedRecordingIsPausedForBilling {
-                return "Resume transcription"
+            // A held job names the way out instead of a spinner.
+            switch selectedRecordingQueueHold {
+            case .billingPaused: return "Resume transcription"
+            case .missingCredential: return "Add API key"
+            case .offline, .waitingForRetry, .storageUnavailable: return "Retry now"
+            case .none: break
             }
             if selectedTranscriptionJob?.status == .queued {
                 return "Queued"
@@ -575,8 +592,9 @@ final class AppViewModel: ObservableObject {
 
     var canRunPrimaryAction: Bool {
         guard let selectedRecording, canSelectHistory else { return false }
-        // A job held by a billing pause is not in flight: the button resumes it.
-        if selectedRecordingIsPausedForBilling { return true }
+        // A held job is not in flight: the button is its way out
+        // (`resolveSelectedQueueHold`).
+        if primaryAction == .transcribe, selectedRecordingQueueHold.isHeld { return true }
         // A summary in flight for this recording blocks Summarize and
         // (re-)transcribing it, which would make that summary stale.
         return !hasPendingTranscription(for: selectedRecording.id)
@@ -586,8 +604,77 @@ final class AppViewModel: ObservableObject {
     /// The selected recording's job is queued but held by a billing pause of
     /// its provider: nothing runs until the pause is lifted.
     var selectedRecordingIsPausedForBilling: Bool {
+        selectedRecordingQueueHold == .billingPaused
+    }
+
+    /// Why the selected recording's queued job is not starting (`.none`: it
+    /// has no queued job, or the job is only waiting for its turn).
+    var selectedRecordingQueueHold: TranscriptionQueueHold {
+        guard let selectedRecording, let job = job(for: selectedRecording.id) else { return .none }
+        return queueHold(for: job)
+    }
+
+    /// Why the queue does not start `job` now: the one answer behind the
+    /// queue runner, the chips, the Notes overlay and the next-step button.
+    func queueHold(for job: TranscriptionJob, now: Date = Date()) -> TranscriptionQueueHold {
+        // Only queued jobs can be held (and only they pay for the key lookup).
+        guard job.status == .queued else { return .none }
+        return TranscriptionRetryPolicy.hold(
+            for: job,
+            now: now,
+            billingPaused: billingPausedProviders.contains(job.provider),
+            credentialAvailable: credentialAvailable(for: job.provider),
+            networkAvailable: networkAvailable,
+            storageAvailable: !transcriptionStorageBackoffActive(now: now)
+        )
+    }
+
+    private func transcriptionStorageBackoffActive(now: Date = Date()) -> Bool {
+        guard let until = transcriptionQueueStorageBackoffUntil else { return false }
+        return until > now
+    }
+
+    /// The selected recording has a queued or running job: Cancel is offered
+    /// next to the next-step button, not only in the sidebar's queue section.
+    var canCancelSelectedTranscription: Bool {
         guard let selectedRecording, let job = job(for: selectedRecording.id) else { return false }
-        return isPausedForBilling(job)
+        return job.status == .queued || job.status == .running
+    }
+
+    func cancelSelectedTranscription() {
+        guard let selectedRecording else { return }
+        cancelTranscription(recordingID: selectedRecording.id)
+    }
+
+    /// The way out of a hold, for the selected recording's job: resume after
+    /// a billing pause, open Settings for a missing key, or run a waiting
+    /// retry now.
+    func resolveSelectedQueueHold() {
+        guard let selectedRecording, let job = job(for: selectedRecording.id) else { return }
+        switch queueHold(for: job) {
+        case .none:
+            return
+        case .billingPaused:
+            resumeTranscriptionQueue()
+        case .missingCredential:
+            openSettingsWindow()
+        case .offline, .waitingForRetry, .storageUnavailable:
+            retryQueuedTranscriptionNow(job)
+        }
+    }
+
+    /// "Retry now" on a job waiting for an automatic retry (or behind a
+    /// failed save): it runs immediately instead of at its backoff time. It
+    /// is still one of the job's bounded attempts, so pressing it while the
+    /// problem persists ends in "Needs retry", not in another wait.
+    private func retryQueuedTranscriptionNow(_ job: TranscriptionJob) {
+        transcriptionQueueStorageBackoffUntil = nil
+        if job.nextAttemptAt != nil {
+            var due = job
+            due.nextAttemptAt = nil
+            saveTranscriptionJob(due)
+        }
+        processTranscriptionQueueIfNeeded()
     }
 
     var activeTranscriptionJob: TranscriptionJob? {
@@ -2182,9 +2269,9 @@ final class AppViewModel: ObservableObject {
     func runPrimaryAction() async {
         switch primaryAction {
         case .transcribe:
-            // Queued behind a billing pause: the button resumes the queue.
-            if selectedRecordingIsPausedForBilling {
-                resumeTranscriptionQueue()
+            // A held job: the button is its way out (resume, add a key, retry now).
+            if selectedRecordingQueueHold.isHeld {
+                resolveSelectedQueueHold()
                 return
             }
             await transcribeSelected(replacingExistingTranscript: false)
@@ -2297,8 +2384,13 @@ final class AppViewModel: ObservableObject {
         guard let job = job(for: recording.id) else { return nil }
         switch job.status {
         case .queued:
-            if billingPausedProviders.contains(job.provider) { return L("Paused: billing problem") }
-            return TranscriptionRetryPolicy.isWaitingForRetry(job) ? L("Waiting for network") : "Queued"
+            switch queueHold(for: job) {
+            case .billingPaused: return L("Paused: billing problem")
+            case .missingCredential: return L("Needs API key")
+            case .storageUnavailable: return L("Storage problem")
+            case .offline, .waitingForRetry: return L("Waiting for network")
+            case .none: return "Queued"
+            }
         case .running:
             return "Transcribing"
         case .failed:
@@ -3193,6 +3285,8 @@ final class AppViewModel: ObservableObject {
             noteOwnJobWrite(job)
             upsertTranscriptionJob(job)
             statusMessage = replacingExistingTranscript ? "Re-transcription queued" : "Transcription queued"
+            // The job was just written: storage works again.
+            transcriptionQueueStorageBackoffUntil = nil
             // Transcribe/Retry pressed by the user says "billing is fixed, try
             // again": lift the provider's pause so this job runs now. Another
             // billing failure pauses the queue again. Automatic jobs stay held.
@@ -3212,14 +3306,8 @@ final class AppViewModel: ObservableObject {
     /// is held back while the network path is down.
     private func nextRunnableQueuedJob() -> TranscriptionJob? {
         let now = Date()
-        let online = networkAvailable
         return transcriptionJobs
-            .filter { job in
-                TranscriptionRetryPolicy.isRunnable(job, now: now)
-                    && !billingPausedProviders.contains(job.provider)
-                    && credentialAvailable(for: job.provider)
-                    && (online || !TranscriptionRetryPolicy.isWaitingForRetry(job))
-            }
+            .filter { $0.status == .queued && queueHold(for: $0, now: now) == .none }
             .min { $0.queuedAt < $1.queuedAt }
     }
 
@@ -3230,6 +3318,9 @@ final class AppViewModel: ObservableObject {
     private func processTranscriptionQueueIfNeeded() {
         guard transcriptionQueueTask == nil else { return }
         if !billingPausedSince.isEmpty { expireBillingPauses() }
+        if transcriptionQueueStorageBackoffUntil != nil, !transcriptionStorageBackoffActive() {
+            transcriptionQueueStorageBackoffUntil = nil
+        }
         guard nextRunnableQueuedJob() != nil else {
             scheduleTranscriptionQueueWake()
             return
@@ -3247,8 +3338,7 @@ final class AppViewModel: ObservableObject {
     private func scheduleTranscriptionQueueWake() {
         transcriptionQueueWakeTask?.cancel()
         transcriptionQueueWakeTask = nil
-        guard networkAvailable,
-              let next = TranscriptionRetryPolicy.nextWakeDate(for: transcriptionJobs, now: Date()) else { return }
+        guard let next = nextTranscriptionQueueWakeDate(now: Date()) else { return }
         let delay: TimeInterval = max(0.5, next.timeIntervalSinceNow + 0.25)
         transcriptionQueueWakeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -3256,6 +3346,25 @@ final class AppViewModel: ObservableObject {
             self.transcriptionQueueWakeTask = nil
             self.processTranscriptionQueueIfNeeded()
         }
+    }
+
+    /// When a held job can next become runnable without the user: the
+    /// earliest automatic retry (network up), the end of a billing pause
+    /// that holds a queued job, or the end of a storage backoff. `nil` when
+    /// only the user (or the network coming back) can release the queue.
+    func nextTranscriptionQueueWakeDate(now: Date) -> Date? {
+        var candidates: [Date] = []
+        if networkAvailable, let retry = TranscriptionRetryPolicy.nextWakeDate(for: transcriptionJobs, now: now) {
+            candidates.append(retry)
+        }
+        let queuedProviders = Set(transcriptionJobs.filter { $0.status == .queued }.map(\.provider))
+        for (provider, since) in billingPausedSince where queuedProviders.contains(provider) {
+            candidates.append(since.addingTimeInterval(BillingPauseStore.maximumAge))
+        }
+        if let until = transcriptionQueueStorageBackoffUntil, !queuedProviders.isEmpty {
+            candidates.append(until)
+        }
+        return candidates.min()
     }
 
     private func startNetworkMonitor() {
@@ -3310,24 +3419,29 @@ final class AppViewModel: ObservableObject {
         defer {
             transcriptionQueueTask = nil
             transcriptionStartedAt = nil
-            // Re-arms only for jobs that can run now (a job without a
-            // credential would spin forever); otherwise sleeps until the next
-            // automatic retry is due.
+            // The worker is gone: nothing may keep saying "Transcribing".
+            activeTranscriptionJobID = nil
+            settleStoppedTranscriptionJobs()
+            // Re-arms only for jobs that can run now (a held job would spin
+            // forever); otherwise sleeps until one can (`nextTranscriptionQueueWakeDate`).
             processTranscriptionQueueIfNeeded()
         }
 
+        // Every pass must change the picked job on disk. A failed save sets
+        // the storage backoff (`saveTranscriptionJob`) and ends the loop:
+        // otherwise the same job would be picked, and possibly sent, forever.
         while !Task.isCancelled {
             await refreshTranscriptionJobs()
             guard var job = nextRunnableQueuedJob() else { break }
 
             if await recoverPublishedJobIfPossible(&job) {
-                saveTranscriptionJob(job)
+                guard saveTranscriptionJob(job) else { break }
                 continue
             }
             // Its audio was removed ("Delete Audio, Keep Notes"): nothing to send.
             if let recording = recordings.first(where: { $0.id == job.recordingID }), !recording.hasAudio {
                 job.markFailed(audioRemovedMessage(for: recording))
-                saveTranscriptionJob(job)
+                guard saveTranscriptionJob(job) else { break }
                 continue
             }
             // Re-queued at launch because its transcript had been received,
@@ -3338,16 +3452,52 @@ final class AppViewModel: ObservableObject {
                     TranscriptionJob.interruptedAfterUploadMessage,
                     failureKind: TranscriptionFailureKind.interruptedAfterUpload.rawValue
                 )
-                saveTranscriptionJob(job)
+                guard saveTranscriptionJob(job) else { break }
                 continue
             }
 
             job.markRunning()
-            saveTranscriptionJob(job)
+            activeTranscriptionJobID = job.id
+            startedTranscriptionJobIDs.insert(job.id)
+            // Not recorded as running: do not start it (a relaunch could not
+            // tell that it had been sent).
+            guard saveTranscriptionJob(job) else { break }
             transcriptionStartedAt = job.startedAt
             statusMessage = "Transcribing \(job.recordingName)"
             await performTranscriptionJob(job)
+            activeTranscriptionJobID = nil
+            settleStoppedTranscriptionJobs()
         }
+    }
+
+    /// Ends every job this process started that still says `.running` while
+    /// the worker is not on it (see `settlingStoppedJobs`).
+    private func settleStoppedTranscriptionJobs() {
+        guard transcriptionJobs.contains(where: isStoppedButRunning) else { return }
+        setTranscriptionJobs(transcriptionJobs)
+    }
+
+    private func isStoppedButRunning(_ job: TranscriptionJob) -> Bool {
+        job.status == .running && job.id != activeTranscriptionJobID && startedTranscriptionJobIDs.contains(job.id)
+    }
+
+    /// `jobs` with every stopped-but-running job ended
+    /// (`TranscriptionJob.markStoppedUnexpectedly`), in memory and, when the
+    /// folder takes it, on disk. Applied to every list that becomes
+    /// `transcriptionJobs`, so a job file that could not be rewritten cannot
+    /// bring "Transcribing" back on the next reload. Jobs of another run
+    /// (not in `startedTranscriptionJobIDs`) are left to the launch check.
+    private func settlingStoppedJobs(in jobs: [TranscriptionJob]) -> [TranscriptionJob] {
+        guard jobs.contains(where: isStoppedButRunning) else { return jobs }
+        let store = transcriptionJobStore()
+        let settled: [TranscriptionJob] = jobs.map { job in
+            guard isStoppedButRunning(job) else { return job }
+            var stopped = job
+            stopped.markStoppedUnexpectedly()
+            if (try? store.save(stopped)) != nil { noteOwnJobWrite(stopped) }
+            return stopped
+        }
+        return settled.sorted(by: TranscriptionJobStore.isNewer)
     }
 
     private func performTranscriptionJob(_ job: TranscriptionJob) async {
@@ -3384,7 +3534,12 @@ final class AppViewModel: ObservableObject {
             // Checkpoint before anything is sent: a relaunch must not re-send
             // a job the provider may already have processed (and billed).
             running.uploadStartedAt = Date()
-            saveTranscriptionJob(running)
+            guard saveTranscriptionJob(running) else {
+                // Nothing was sent, and nothing may be: the checkpoint is
+                // what keeps a relaunch from sending this job twice.
+                running.uploadStartedAt = nil
+                throw TranscriptionQueueStorageError.checkpointNotSaved
+            }
 
             let jobID = job.id
             let decoded = try await aiService.transcribe(
@@ -3542,6 +3697,7 @@ final class AppViewModel: ObservableObject {
         billingPausedProviders = []
         billingPausedSince = [:]
         billingNotice = nil
+        transcriptionQueueStorageBackoffUntil = nil
         processTranscriptionQueueIfNeeded()
     }
 
@@ -3912,7 +4068,8 @@ final class AppViewModel: ObservableObject {
     }
 
     /// `jobs` newest first (`TranscriptionJobStore.loadAll` order), plus the selection's job.
-    private func setTranscriptionJobs(_ jobs: [TranscriptionJob]) {
+    private func setTranscriptionJobs(_ loaded: [TranscriptionJob]) {
+        let jobs = settlingStoppedJobs(in: loaded)
         transcriptionJobs = jobs
         if let selectedRecording {
             selectedTranscriptionJob = jobs.first { $0.recordingID == selectedRecording.id }
@@ -3957,14 +4114,21 @@ final class AppViewModel: ObservableObject {
 
     /// Saves `job` and puts it into `transcriptionJobs` in memory, instead of
     /// re-reading every job file after each checkpoint.
-    private func saveTranscriptionJob(_ job: TranscriptionJob) {
+    /// `false` when the job file could not be written: the queue then stops
+    /// for `transcriptionStorageBackoff` (it must not go on with a state it
+    /// cannot record), and memory shows what is on disk.
+    @discardableResult
+    private func saveTranscriptionJob(_ job: TranscriptionJob) -> Bool {
         do {
             try transcriptionJobStore().save(job)
             noteOwnJobWrite(job)
             upsertTranscriptionJob(job)
+            return true
         } catch {
-            // As before: show what is on disk.
+            transcriptionQueueStorageBackoffUntil = Date().addingTimeInterval(transcriptionStorageBackoff)
             loadTranscriptionJobs()
+            statusMessage = L("Could not save the transcription queue: %@", error.localizedDescription)
+            return false
         }
     }
 
@@ -4570,6 +4734,15 @@ private final class UserDefaultsSettingsStore {
 /// Billing pauses of the transcription queue, per provider with the time
 /// they began, in `UserDefaults` (so a relaunch keeps the paused jobs
 /// queued). A pause older than `maximumAge` is lifted.
+/// A job's state could not be written to the recordings folder.
+enum TranscriptionQueueStorageError: LocalizedError {
+    case checkpointNotSaved
+
+    var errorDescription: String? {
+        "The transcription queue could not be saved, so nothing was sent."
+    }
+}
+
 struct BillingPauseStore {
     static let maximumAge: TimeInterval = 24 * 3_600
     let defaults: UserDefaults

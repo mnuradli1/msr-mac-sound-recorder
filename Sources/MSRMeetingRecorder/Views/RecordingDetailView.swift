@@ -216,6 +216,21 @@ struct NextStepActions: View {
             .help(primaryHelp)
             .accessibilityIdentifier("msr.detail.primaryAction")
 
+            // A queued or running job can always be dropped from here, not
+            // only from the sidebar's (collapsible) queue section.
+            if viewModel.canCancelSelectedTranscription {
+                Button {
+                    viewModel.cancelSelectedTranscription()
+                } label: {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel("Cancel transcription")
+                }
+                .controlSize(.large)
+                .fixedSize()
+                .help("Cancel transcription")
+                .accessibilityIdentifier("msr.detail.cancelTranscription")
+            }
+
             Menu {
                 overflowItems
             } label: {

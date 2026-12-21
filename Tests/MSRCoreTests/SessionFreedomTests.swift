@@ -241,11 +241,15 @@ final class SessionFixture {
     let folder: URL
     let model: AppViewModel
     let stub = SessionStub.shared
+    /// The fixture's key store (keys only in memory).
+    let keys: APIKeyStore
     let transcriptionPath: String
     let responsesPath: String
     var library: RecordingLibrary { RecordingLibrary(folderURL: folder) }
 
-    init() throws {
+    /// - Parameter elevenLabsKey: `false` leaves the transcription provider
+    ///   without a key (one can be added later through `keys`).
+    init(elevenLabsKey: Bool = true) throws {
         _ = NSApplication.shared
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("msr-session-\(UUID().uuidString)", isDirectory: true)
@@ -256,10 +260,10 @@ final class SessionFixture {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SessionStubProtocol.self]
         let session = URLSession(configuration: configuration)
-        let keys = APIKeyStore(
-            environment: ["ELEVENLABS_API_KEY": "test-elevenlabs", "OPENAI_API_KEY": "test-openai"],
-            keychain: SessionTestKeychain()
-        )
+        var environment: [String: String] = ["OPENAI_API_KEY": "test-openai"]
+        if elevenLabsKey { environment["ELEVENLABS_API_KEY"] = "test-elevenlabs" }
+        let keys = APIKeyStore(environment: environment, keychain: SessionTestKeychain())
+        self.keys = keys
         let service = ProviderAIService(
             keyStore: keys,
             elevenLabs: ElevenLabsTranscriptionClient(
