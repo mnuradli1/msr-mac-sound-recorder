@@ -457,6 +457,11 @@ struct SummaryPanel: View {
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .accessibilityIdentifier("msr.notes.summarizing")
+                    Button("Cancel") { viewModel.cancelSelectedSummary() }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Cancel summary")
+                        .accessibilityIdentifier("msr.notes.summary.cancel")
                 } else if let provider = viewModel.selectedSummaryProvider {
                     Text("· via \(provider.displayName)")
                         .font(.system(size: 12))

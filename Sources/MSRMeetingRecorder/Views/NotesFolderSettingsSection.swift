@@ -68,6 +68,17 @@ struct NotesFolderSettingsSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("msr.settings.notesAttention")
             }
+            if notesSync.folderNotResponding {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder.")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("msr.settings.notesNotResponding")
+            }
             HStack {
                 if let progress = notesSync.bulkProgress {
                     ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
@@ -76,6 +87,9 @@ struct NotesFolderSettingsSection: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                    Button("Stop") { viewModel.stopSavingAllNotes() }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("msr.settings.notesSaveAllStop")
                 }
                 Spacer()
                 Button("Save All Existing Notes…") { confirmingSaveAll = true }

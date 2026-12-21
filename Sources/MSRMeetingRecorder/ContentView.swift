@@ -134,6 +134,9 @@ struct ContentView: View {
             if let billing = viewModel.billingNotice {
                 billingBanner(billing)
             }
+            if viewModel.recordingsFolderNotResponding {
+                folderNotRespondingBanner
+            }
             if let notice = viewModel.activityNotice {
                 activityBanner(notice)
             }
@@ -178,6 +181,28 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(tone.border).frame(height: 1)
         }
+    }
+
+    /// The recordings folder does not answer (an unmounted or sleeping
+    /// volume): says so and what to do. It clears itself when the folder answers.
+    private var folderNotRespondingBanner: some View {
+        let tone: Tone = AppNoticeSeverity.warning.tone
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: AppNoticeSeverity.warning.iconName)
+                .foregroundStyle(tone.accent)
+            Text("The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers.")
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 12.5, weight: .medium))
+        .padding(.vertical, 8)
+        .padding(.horizontal, Theme.gutter)
+        .background(tone.background)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(tone.border).frame(height: 1)
+        }
+        .accessibilityIdentifier("msr.notice.folder")
     }
 
     private func activityBanner(_ notice: ActivityNotice) -> some View {

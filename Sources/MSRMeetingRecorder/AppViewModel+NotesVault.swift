@@ -38,6 +38,11 @@ extension AppViewModel {
         return true
     }
 
+    /// "Stop" next to the "Save all existing notes…" progress.
+    func stopSavingAllNotes() {
+        notesSync.cancelBulk()
+    }
+
     // MARK: Folder
 
     var notesFolderURL: URL? { notesSync.folderURL }
@@ -170,6 +175,8 @@ extension AppViewModel {
             statusMessage = L("Saving notes to folder: %d of %d", done, total)
         case .bulkFinished(let written, let total):
             statusMessage = L("Saved notes for %d of %d recordings to the folder.", written, total)
+        case .bulkStopped(let written, let total):
+            statusMessage = L("Stopped. Saved notes for %d of %d recordings to the folder.", written, total)
         }
     }
 
@@ -184,5 +191,7 @@ extension AppViewModel {
         settingsPersistenceSuspended = true
         notesSync.setFolder(URL(fileURLWithPath: path, isDirectory: true), persist: false)
         settings.notesSyncEnabled = true
+        let busy = ProcessInfo.processInfo.environment["MSR_UI_SNAPSHOT_BUSY"] ?? ""
+        if busy.split(separator: ",").contains("notes") { notesSync.applyBusySnapshotState() }
     }
 }

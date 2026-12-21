@@ -257,6 +257,8 @@ public enum TranscriptPublisher {
         }
         do {
             let response = try await summarizer(trimmed)
+            // Cancelled while the reply was on its way: nothing is written.
+            try Task.checkCancellation()
             let markdown = response.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !markdown.isEmpty else {
                 return TranscriptSummaryOutcome(recording: initial, error: EmptySummaryError())

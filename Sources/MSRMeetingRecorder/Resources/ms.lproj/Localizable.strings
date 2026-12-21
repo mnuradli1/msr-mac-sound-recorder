@@ -586,3 +586,10 @@
 "Cancel this transcription?" = "Batalkan transkripsi ini?";
 "Keep transcribing" = "Teruskan transkripsi";
 "The recording is being sent to the provider. If the upload has finished, it may still be billed." = "Rakaman sedang dihantar kepada penyedia. Jika muat naik sudah selesai, ia mungkin masih dibilkan.";
+"Summary cancelled" = "Ringkasan dibatalkan";
+"Cancel summary" = "Batalkan ringkasan";
+"Stop" = "Henti";
+"Stopped. Saved notes for %d of %d recordings to the folder." = "Dihentikan. Nota untuk %d daripada %d rakaman disimpan ke folder.";
+"The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Folder nota tidak bertindak balas. Nota disimpan apabila folder bertindak balas semula; anda juga boleh memilih folder lain.";
+"The recordings folder is not responding." = "Folder rakaman tidak bertindak balas.";
+"The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "Folder rakaman tidak bertindak balas. Jika folder berada pada pemacu luaran atau rangkaian, semak sama ada ia bersambung. Senarai dikemas kini apabila folder bertindak balas.";

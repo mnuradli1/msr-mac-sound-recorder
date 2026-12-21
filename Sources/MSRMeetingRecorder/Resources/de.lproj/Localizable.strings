@@ -586,3 +586,10 @@
 "Cancel this transcription?" = "Diese Transkription abbrechen?";
 "Keep transcribing" = "Weiter transkribieren";
 "The recording is being sent to the provider. If the upload has finished, it may still be billed." = "Die Aufnahme wird gerade an den Anbieter gesendet. Wenn der Upload bereits abgeschlossen ist, wird sie eventuell trotzdem berechnet.";
+"Summary cancelled" = "Zusammenfassung abgebrochen";
+"Cancel summary" = "Zusammenfassung abbrechen";
+"Stop" = "Stoppen";
+"Stopped. Saved notes for %d of %d recordings to the folder." = "Gestoppt. Notizen für %d von %d Aufnahmen wurden im Ordner gesichert.";
+"The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Der Notizenordner reagiert nicht. Die Notizen werden gesichert, sobald er wieder reagiert; Sie können auch einen anderen Ordner wählen.";
+"The recordings folder is not responding." = "Der Aufnahmeordner reagiert nicht.";
+"The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "Der Aufnahmeordner reagiert nicht. Liegt er auf einem externen oder Netzlaufwerk, prüfen Sie die Verbindung. Die Liste wird aktualisiert, sobald der Ordner reagiert.";

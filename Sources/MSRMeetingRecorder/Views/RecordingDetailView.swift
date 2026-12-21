@@ -243,6 +243,20 @@ struct NextStepActions: View {
                 }
             }
 
+            // A summary in flight keeps the next-step button busy: this ends it.
+            if viewModel.selectedRecordingIsSummarizing, !viewModel.canCancelSelectedTranscription {
+                Button {
+                    viewModel.cancelSelectedSummary()
+                } label: {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel("Cancel summary")
+                }
+                .controlSize(.large)
+                .fixedSize()
+                .help("Cancel summary")
+                .accessibilityIdentifier("msr.detail.cancelSummary")
+            }
+
             Menu {
                 overflowItems
             } label: {

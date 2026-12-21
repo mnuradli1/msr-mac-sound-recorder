@@ -102,6 +102,42 @@ struct LiveStateAndLoaderTests {
         #expect(await snapshotSettles(model, folder: fixture.folder))
     }
 
+    /// A read of the recordings folder that does not return is said so, and
+    /// the notice goes away by itself once the folder answers.
+    @Test(.timeLimit(.minutes(1)))
+    func aFolderThatDoesNotAnswerIsNamedUntilItAnswers() async throws {
+        let fixture = try ModelFixture()
+        _ = try fixture.addRecording(name: "First")
+        let library = GatedLibrary(folderURL: fixture.folder)
+        let model = fixture.makeModel(library: library)
+        model.libraryStallNoticeDelay = .milliseconds(100)
+        model.loadRecordings()
+        #expect(!model.recordingsFolderNotResponding)
+
+        // A quick load is never flagged, however short the limit.
+        await model.refreshLibrary()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!model.recordingsFolderNotResponding)
+
+        // The next read hangs.
+        library.armGate()
+        let load = Task { await model.refreshLibrary() }
+        while !library.gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!model.recordingsFolderNotResponding)
+        var waited = 0
+        while !model.recordingsFolderNotResponding, waited < 400 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(model.recordingsFolderNotResponding)
+
+        library.gate.release()
+        await load.value
+        #expect(!model.recordingsFolderNotResponding)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!model.recordingsFolderNotResponding)
+    }
+
     @Test func aLoadThatReadBeforeARenameDoesNotPutTheOldTitleBack() async throws {
         let fixture = try ModelFixture()
         _ = try fixture.addRecording(name: "Before")
