@@ -200,10 +200,10 @@ struct TranscriptPanel: View {
             .allowsHitTesting(false)
         }
 
-        if viewModel.selectedRecordingIsPausedForBilling {
-            TranscriptionPausedOverlay()
+        if viewModel.selectedRecordingQueueHold.isHeld {
+            // Hit-testable: it carries the button that releases the job.
+            TranscriptionHeldOverlay(viewModel: viewModel, hold: viewModel.selectedRecordingQueueHold)
                 .transition(.opacity)
-                .allowsHitTesting(false)
         } else if viewModel.selectedRecordingIsQueuedForTranscription {
             TranscriptionQueuedOverlay(provider: viewModel.settings.provider)
                 .transition(.opacity)
@@ -556,26 +556,52 @@ struct TranscriptionQueuedOverlay: View {
     }
 }
 
-/// The job is queued but held by a billing pause: nothing is in progress,
-/// so no animation, and the text says how to continue.
-struct TranscriptionPausedOverlay: View {
+/// The job is queued but held (billing pause, no API key, waiting for the
+/// network, storage problem): nothing is in progress, so no animation. The
+/// text names the reason and the button is the way out; Cancel drops the job.
+struct TranscriptionHeldOverlay: View {
+    @ObservedObject var viewModel: AppViewModel
+    let hold: TranscriptionQueueHold
+
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "pause.circle")
+            Image(systemName: iconName)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(Theme.warning)
-            Text("Paused: billing problem")
+            Text.uiString(viewModel.queueHoldTitle(hold))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
-            Text("After fixing billing, press Resume transcription.")
+            Text.uiString(viewModel.queueHoldDetail(hold, provider: viewModel.selectedTranscriptionJob?.provider))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.resolveSelectedQueueHold()
+                } label: {
+                    Text.uiString(viewModel.queueHoldActionTitle(hold))
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("msr.notes.transcriptionHeld.resolve")
+                Button("Cancel transcription") { viewModel.cancelSelectedTranscription() }
+                    .accessibilityIdentifier("msr.notes.transcriptionHeld.cancel")
+            }
+            .padding(.top, 4)
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.textSurface.opacity(0.95))
         .accessibilityIdentifier("msr.notes.transcriptionPaused")
+    }
+
+    private var iconName: String {
+        switch hold {
+        case .billingPaused, .none: "pause.circle"
+        case .missingCredential: "key"
+        case .offline, .waitingForRetry: "wifi.exclamationmark"
+        case .storageUnavailable: "externaldrive.badge.exclamationmark"
+        }
     }
 }
 

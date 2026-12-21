@@ -76,6 +76,27 @@ public enum TranscriptionRetryDecision: Equatable, Sendable {
     case fail(automaticRetries: Int)
 }
 
+/// Why a queued transcription job is not being started. The queue runner,
+/// the row chip, the Notes overlay and the next-step button all read this
+/// one answer, so a job is never held for a reason the screen does not name.
+public enum TranscriptionQueueHold: Equatable, Sendable {
+    /// Not held: it runs now, or as soon as the job ahead of it finishes.
+    case none
+    /// Its provider is paused after a billing failure (Resume lifts it).
+    case billingPaused
+    /// Its provider has no API key right now (adding one releases it).
+    case missingCredential
+    /// The queue could not save a job's state to the recordings folder and
+    /// stopped rather than run jobs it cannot record.
+    case storageUnavailable
+    /// Waiting for an automatic retry while the network is down.
+    case offline
+    /// Waiting for an automatic retry that is due at `until`.
+    case waitingForRetry(until: Date)
+
+    public var isHeld: Bool { self != .none }
+}
+
 /// Bounded automatic retry of transcriptions that failed before their upload
 /// completed (pure; the view model's queue applies it).
 public enum TranscriptionRetryPolicy {
@@ -167,6 +188,26 @@ public enum TranscriptionRetryPolicy {
         guard job.status == .queued else { return false }
         guard let next = job.nextAttemptAt else { return true }
         return next <= now
+    }
+
+    /// Why the queue does not start `job` at `now` (`.none`: it may start).
+    /// Jobs that are not queued are never held. A billing pause and a missing
+    /// key come first: they need the user, whatever the retry timer says.
+    public static func hold(
+        for job: TranscriptionJob,
+        now: Date,
+        billingPaused: Bool,
+        credentialAvailable: Bool,
+        networkAvailable: Bool,
+        storageAvailable: Bool = true
+    ) -> TranscriptionQueueHold {
+        guard job.status == .queued else { return .none }
+        if billingPaused { return .billingPaused }
+        if !credentialAvailable { return .missingCredential }
+        if !storageAvailable { return .storageUnavailable }
+        guard let next = job.nextAttemptAt else { return .none }
+        if !networkAvailable { return .offline }
+        return next > now ? .waitingForRetry(until: next) : .none
     }
 
     /// A queued job waiting for an automatic retry.

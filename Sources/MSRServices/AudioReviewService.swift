@@ -169,7 +169,15 @@ public enum TranscriptionAudioPreparer {
                 duration: CMTime(seconds: trimRange.duration, preferredTimescale: 600)
             )
         }
-        await exporter.export()
+        // The export stops when the task is cancelled (Cancel on a running
+        // transcription): otherwise the queue would wait for it to finish.
+        let run = CancellableExport(exporter)
+        await withTaskCancellationHandler {
+            await run.export()
+        } onCancel: {
+            run.cancel()
+        }
+        if Task.isCancelled || exporter.status == .cancelled { throw CancellationError() }
         guard exporter.status == .completed else {
             throw AudioReviewError.exportFailed(exporter.error?.localizedDescription ?? "Unknown export error")
         }
@@ -248,6 +256,43 @@ public enum TranscriptionAudioPreparer {
             try? FileManager.default.removeItem(at: destinationURL)
             throw error
         }
+    }
+}
+
+/// One export that task cancellation can stop. `AVAssetExportSession`
+/// raises an exception when the export is started after `cancelExport()`,
+/// so the two are ordered under a lock: a cancel that comes first keeps the
+/// export from starting; one that comes later cancels the running export.
+private final class CancellableExport: @unchecked Sendable {
+    private let session: AVAssetExportSession
+    private let lock = NSLock()
+    private var started = false
+    private var cancelled = false
+
+    init(_ session: AVAssetExportSession) { self.session = session }
+
+    /// Returns when the export ended (completed, failed or cancelled), or at
+    /// once when it was cancelled before it began.
+    func export() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let begin: Bool = lock.withLock {
+                guard !cancelled else { return false }
+                started = true
+                // Returns immediately; the handler is called exactly once.
+                session.exportAsynchronously { continuation.resume() }
+                return true
+            }
+            if !begin { continuation.resume() }
+        }
+    }
+
+    /// Safe from any thread (the task-cancellation handler).
+    func cancel() {
+        let running: Bool = lock.withLock {
+            cancelled = true
+            return started
+        }
+        if running { session.cancelExport() }
     }
 }
 

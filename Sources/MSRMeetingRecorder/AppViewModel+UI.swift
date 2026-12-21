@@ -82,11 +82,14 @@ extension AppViewModel {
     func jobStatusText(for job: TranscriptionJob) -> String {
         switch job.status {
         case .queued:
-            if isPausedForBilling(job) { return L("Paused: billing problem") }
-            if TranscriptionRetryPolicy.isWaitingForRetry(job), let next = job.nextAttemptAt {
-                return waitingForRetryText(retryAt: next)
+            switch queueHold(for: job) {
+            case .billingPaused: return L("Paused: billing problem")
+            case .missingCredential: return L("Needs API key")
+            case .storageUnavailable: return L("Storage problem")
+            case .offline, .waitingForRetry:
+                return job.nextAttemptAt.map { waitingForRetryText(retryAt: $0) } ?? L("Waiting for network")
+            case .none: return "Queued"
             }
-            return "Queued"
         case .running:
             guard let bytes = job.preparedBytes, bytes > 0 else { return "Transcribing" }
             return L("Transcribing · %@", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
@@ -113,10 +116,56 @@ extension AppViewModel {
         return parts
     }
 
+    // MARK: Held jobs (reason, what to do, the button)
+
+    func queueHoldTitle(_ hold: TranscriptionQueueHold) -> String {
+        switch hold {
+        case .billingPaused: L("Paused: billing problem")
+        case .missingCredential: L("Needs API key")
+        case .offline, .waitingForRetry: L("Waiting for network")
+        case .storageUnavailable: L("Storage problem")
+        case .none: L("Queued")
+        }
+    }
+
+    /// - Parameter provider: the held job's provider (the key to add is its
+    ///   key, which is not the current setting after a provider switch).
+    func queueHoldDetail(_ hold: TranscriptionQueueHold, provider: AIProvider? = nil) -> String {
+        switch hold {
+        case .billingPaused:
+            L("After fixing billing, press Resume transcription.")
+        case .missingCredential:
+            L("Add the %@ API key in Settings. The transcription starts once the key is saved.", (provider ?? settings.provider).displayName)
+        case .offline:
+            L("The transcription starts when the connection is back.")
+        case let .waitingForRetry(until):
+            L("The upload failed before it was sent. It is retried automatically at %@.", Self.holdTimeFormatter.string(from: until))
+        case .storageUnavailable:
+            L("The transcription queue could not be saved to the recordings folder. Check the folder, then press Retry now.")
+        case .none:
+            ""
+        }
+    }
+
+    func queueHoldActionTitle(_ hold: TranscriptionQueueHold) -> String {
+        switch hold {
+        case .billingPaused: L("Resume transcription")
+        case .missingCredential: L("Add API key")
+        case .offline, .waitingForRetry, .storageUnavailable, .none: L("Retry now")
+        }
+    }
+
+    private static let holdTimeFormatter: DateFormatter = {
+        // The same clock format as the queue row ("retrying at 14:05").
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     /// True while the selected recording's primary action is running or waiting.
     var isPrimaryActionBusy: Bool {
         selectedRecordingIsTranscribing
-            || (selectedRecordingIsQueuedForTranscription && !selectedRecordingIsPausedForBilling)
+            || (selectedRecordingIsQueuedForTranscription && !selectedRecordingQueueHold.isHeld)
             || selectedRecordingIsSummarizing
     }
 

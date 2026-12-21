@@ -191,6 +191,7 @@ struct NextStepActions: View {
     @ObservedObject var viewModel: AppViewModel
     let onRename: () -> Void
     let onRequestDelete: () -> Void
+    @State private var confirmingCancel = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -215,6 +216,32 @@ struct NextStepActions: View {
             .disabled(!viewModel.canRunPrimaryButton)
             .help(primaryHelp)
             .accessibilityIdentifier("msr.detail.primaryAction")
+
+            // A queued or running job can always be dropped from here, not
+            // only from the sidebar's (collapsible) queue section.
+            if viewModel.canCancelSelectedTranscription {
+                Button {
+                    // A running job may already be at the provider: ask first.
+                    if viewModel.selectedTranscriptionIsRunning {
+                        confirmingCancel = true
+                    } else {
+                        viewModel.cancelSelectedTranscription()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel("Cancel transcription")
+                }
+                .controlSize(.large)
+                .fixedSize()
+                .help("Cancel transcription")
+                .accessibilityIdentifier("msr.detail.cancelTranscription")
+                .confirmationDialog("Cancel this transcription?", isPresented: $confirmingCancel) {
+                    Button("Cancel transcription", role: .destructive) { viewModel.cancelSelectedTranscription() }
+                    Button("Keep transcribing", role: .cancel) {}
+                } message: {
+                    Text("The recording is being sent to the provider. If the upload has finished, it may still be billed.")
+                }
+            }
 
             Menu {
                 overflowItems

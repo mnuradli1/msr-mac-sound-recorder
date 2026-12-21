@@ -19,6 +19,10 @@ final class AudioTranscodeSession: @unchecked Sendable {
     private var cancelRequested = false
     /// `finishWriting` was called; only its completion handler may resume the waiter. Confined to `queue`.
     private var finishingWrite = false
+    /// Polls for a writer that failed while nobody was pumping. Confined to `queue`.
+    private var statusWatch: DispatchSourceTimer?
+    /// How often `statusWatch` looks.
+    static let statusWatchInterval: TimeInterval = 5
 
     init(reader: AVAssetReader, writer: AVAssetWriter, input: AVAssetWriterInput, output: AVAssetReaderOutput) {
         self.reader = reader
@@ -42,7 +46,40 @@ final class AudioTranscodeSession: @unchecked Sendable {
                 return finish(throwing: AudioReviewError.exportFailed(writer.error?.localizedDescription ?? "Audio preparation could not start"))
             }
             input.requestMediaDataWhenReady(on: queue) { [self] in pump() }
+            startStatusWatch()
         }
+    }
+
+    /// A writer that fails while its input is not ready never asks for data
+    /// again, so `pump()` is never called and nobody would resume the waiter:
+    /// the encode (a recording being saved, an upload being prepared) would
+    /// hang forever. The watch only reads the writer's status and only acts
+    /// on one that has already ended, so it cannot cut a slow encode short.
+    func startStatusWatch(interval: TimeInterval = AudioTranscodeSession.statusWatchInterval) {
+        queue.async { [self] in
+            guard statusWatch == nil, !isFinished else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + interval, repeating: interval)
+            timer.setEventHandler { [weak self] in self?.failIfWriterEnded() }
+            statusWatch = timer
+            timer.resume()
+        }
+    }
+
+    /// Must run on `queue`.
+    private func stopStatusWatch() {
+        statusWatch?.cancel()
+        statusWatch = nil
+    }
+
+    /// Must run on `queue`. Ends the wait when the writer is no longer
+    /// writing and no `finishWriting` completion is on its way.
+    private func failIfWriterEnded() {
+        guard !isFinished else { return stopStatusWatch() }
+        guard !finishingWrite, writer.status == .failed || writer.status == .cancelled else { return }
+        stopStatusWatch()
+        cancelReaderAndWriter()
+        finish(throwing: AudioReviewError.exportFailed(writer.error?.localizedDescription ?? "Audio encoding stopped unexpectedly"))
     }
 
     /// Safe from any thread (the task-cancellation handler); the actual cancel joins `queue`.
@@ -95,6 +132,9 @@ final class AudioTranscodeSession: @unchecked Sendable {
             }
             return
         }
+        // Not ready for more: normally the writer calls back when it is. A
+        // writer that just failed never will.
+        failIfWriterEnded()
     }
 
     /// Cancels whichever side is still active; never touches a writer that already completed or failed.
