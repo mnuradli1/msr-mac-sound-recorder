@@ -3500,7 +3500,7 @@ final class AppViewModel: ObservableObject {
     /// Ends every job this process started that still says `.running` while
     /// the worker is not on it (see `settlingStoppedJobs`).
     private func settleStoppedTranscriptionJobs() {
-        guard transcriptionJobs.contains(where: isStoppedButRunning) else { return }
+        guard transcriptionJobs.contains(where: { job in isStoppedButRunning(job) }) else { return }
         setTranscriptionJobs(transcriptionJobs)
     }
 
@@ -3515,7 +3515,7 @@ final class AppViewModel: ObservableObject {
     /// bring "Transcribing" back on the next reload. Jobs of another run
     /// (not in `startedTranscriptionJobIDs`) are left to the launch check.
     private func settlingStoppedJobs(in jobs: [TranscriptionJob]) -> [TranscriptionJob] {
-        guard jobs.contains(where: isStoppedButRunning) else { return jobs }
+        guard jobs.contains(where: { job in isStoppedButRunning(job) }) else { return jobs }
         let store = transcriptionJobStore()
         let settled: [TranscriptionJob] = jobs.map { job in
             guard isStoppedButRunning(job) else { return job }
