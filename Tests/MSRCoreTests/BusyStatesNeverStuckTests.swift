@@ -242,19 +242,19 @@ struct BusyStatesNeverStuckTests {
         #expect(fixture.events.last == .bulkStopped(written: 0, total: 3))
 
         fixture.writer.release()
-        await controller.waitUntilIdle()
+        #expect(await waitUntil { controller.isIdle })
         #expect(fixture.files(in: fixture.vault) == ["A.md"])
         #expect(controller.record(for: a.id) != nil)
         #expect(controller.record(for: b.id) == nil)
 
         // Saved again: the note MSR wrote is recognised, not duplicated.
         controller.saveNow(a, settings: fixture.settings)
-        await controller.waitUntilIdle()
+        #expect(await waitUntil { controller.isIdle })
         #expect(fixture.files(in: fixture.vault) == ["A.md"])
         #expect(fixture.events.last == .unchanged(recordingID: a.id, fileName: "A.md"))
         // And "Save all" works again.
         controller.saveAll([b, c], settings: fixture.settings)
-        await controller.waitUntilIdle()
+        #expect(await waitUntil { controller.isIdle })
         #expect(fixture.files(in: fixture.vault) == ["A.md", "B.md", "C.md"])
         #expect(fixture.events.last == .bulkFinished(written: 2, total: 2))
     }
@@ -279,7 +279,7 @@ struct BusyStatesNeverStuckTests {
         #expect(!controller.folderNotResponding)
         #expect(await waitUntil { fixture.files(in: other) == ["B.md"] })
         #expect(await waitUntil { controller.bulkProgress == nil })
-        await controller.waitUntilIdle()
+        #expect(await waitUntil { controller.isIdle })
         #expect(fixture.events.last == .bulkFinished(written: 1, total: 2))
 
         // The old folder answers at last: its note is written and recorded
@@ -287,6 +287,9 @@ struct BusyStatesNeverStuckTests {
         fixture.writer.release()
         #expect(await waitUntil { fixture.files(in: fixture.vault) == ["A.md"] })
         #expect(fixture.files(in: other) == ["B.md"])
+        // Only recorded: the worker that was left behind reports nothing.
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(fixture.events.last == .bulkFinished(written: 1, total: 2))
         #expect(!controller.folderNotResponding)
         #expect(controller.attention == nil)
         controller.setFolder(fixture.vault, persist: false)

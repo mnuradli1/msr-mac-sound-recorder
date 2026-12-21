@@ -3939,6 +3939,19 @@ final class AppViewModel: ObservableObject {
         billingNotice = L(TranscriptionErrorMessage.billingMessage)
     }
 
+    /// Snapshot runs only, in memory (`MSR_UI_SNAPSHOT_BUSY`, a list of
+    /// `summary`, `folder`, `notes`): the selected recording's summary in
+    /// flight, the recordings folder not responding, "Save all" in progress
+    /// on a notes folder that does not answer.
+    func applyBusySnapshotOverride(_ kinds: String) {
+        let kinds = Set(kinds.split(separator: ",").map(String.init))
+        if kinds.contains("summary"), let id = selectedRecording?.id {
+            _ = beginSummaryRun(id, provider: .openAI)
+        }
+        if kinds.contains("folder") { recordingsFolderNotResponding = true }
+        // `notes` is applied with the notes folder (`applyNotesSnapshotOverridesIfRequested`).
+    }
+
     /// Snapshot runs only, in memory: the selected recording queued and held
     /// for `kind` (`key`, `offline`, `retry` or `storage`), to capture each held state.
     func applyQueueHoldSnapshotOverride(_ kind: String) {

@@ -211,6 +211,13 @@ final class NotesSyncController: ObservableObject {
         abandonStalledWorker()
     }
 
+    /// Snapshot runs only, in memory: "Save all" in progress on a folder that
+    /// does not answer.
+    func applyBusySnapshotState() {
+        bulkProgress = BulkProgress(done: 3, total: 12)
+        folderNotResponding = true
+    }
+
     /// "Stop" during "Save all existing notes…": the notes not written yet
     /// are dropped. The one being written finishes and is recorded as usual.
     func cancelBulk() {

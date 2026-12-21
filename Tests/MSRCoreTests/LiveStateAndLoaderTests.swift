@@ -117,7 +117,12 @@ struct LiveStateAndLoaderTests {
 
         // The next read hangs (after reading "First" only).
         library.armGate()
-        let hung = Task { await model.refreshLibrary() }
+        let hungLoad = Task { await model.refreshLibrary() }
+        let hungLoadDone = DoneFlag()
+        Task {
+            await hungLoad.value
+            hungLoadDone.value = true
+        }
         while !library.gate.entered { try await Task.sleep(for: .milliseconds(5)) }
         #expect(!model.recordingsFolderNotResponding)
         var waited = 0
@@ -131,7 +136,12 @@ struct LiveStateAndLoaderTests {
         model.retryRecordingsFolder()
         #expect(!model.recordingsFolderNotResponding)
         // The caller of the hung load returns once the new one has finished.
-        await hung.value
+        waited = 0
+        while !hungLoadDone.value, waited < 400 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(hungLoadDone.value)
         #expect(Set(model.recordings.map(\.displayName)) == ["First", "Second"])
 
         // The hung read returns at last: its stale list is not applied.
@@ -385,6 +395,11 @@ private final class ModelFixture {
             startedAt: Date(), endedAt: Date().addingTimeInterval(5)
         )
     }
+}
+
+@MainActor
+private final class DoneFlag {
+    var value = false
 }
 
 /// A `RecordingLibrary` whose next `loadRecordings()` (once armed) blocks on

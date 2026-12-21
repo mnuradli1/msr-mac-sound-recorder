@@ -191,5 +191,7 @@ extension AppViewModel {
         settingsPersistenceSuspended = true
         notesSync.setFolder(URL(fileURLWithPath: path, isDirectory: true), persist: false)
         settings.notesSyncEnabled = true
+        let busy = ProcessInfo.processInfo.environment["MSR_UI_SNAPSHOT_BUSY"] ?? ""
+        if busy.split(separator: ",").contains("notes") { notesSync.applyBusySnapshotState() }
     }
 }

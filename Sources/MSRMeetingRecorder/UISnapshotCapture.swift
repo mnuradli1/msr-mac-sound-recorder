@@ -16,6 +16,9 @@ import MSRCore
 /// - `MSR_UI_SNAPSHOT_TAB`: `review`, `notes` or `export`.
 /// - `MSR_UI_SNAPSHOT_BILLING_PAUSE`: `1` shows the selected recording queued
 ///   behind a billing pause (banner with "Resume queue"), in memory only.
+/// - `MSR_UI_SNAPSHOT_BUSY`: a list of `summary`, `folder`, `notes` shows the
+///   selected recording's summary in flight, the recordings folder not
+///   responding, and "Save all" in progress on a notes folder that does not answer.
 /// - `MSR_UI_SNAPSHOT_QUEUE_HOLD`: `key`, `offline`, `retry` or `storage` shows the
 ///   selected recording queued and held for that reason, in memory only.
 /// - `MSR_UI_SNAPSHOT_SEARCH`: a recording search query to type before capture.
@@ -227,6 +230,11 @@ enum UISnapshotCapture {
         // `QUEUE_HOLD=key|offline|retry|storage`: the selected recording queued and held.
         if let hold = environment["MSR_UI_SNAPSHOT_QUEUE_HOLD"], !hold.isEmpty {
             viewModel.applyQueueHoldSnapshotOverride(hold)
+        }
+
+        // `BUSY=summary,folder,notes`: busy states with their way out.
+        if let busy = environment["MSR_UI_SNAPSHOT_BUSY"], !busy.isEmpty {
+            viewModel.applyBusySnapshotOverride(busy)
         }
 
         // Storage: `RETENTION_DAYS=<n>` runs a retention pass (notice);
