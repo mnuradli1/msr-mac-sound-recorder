@@ -86,7 +86,6 @@ public final class RecordingRecoveryService: @unchecked Sendable {
         let retainedFiles = Set(sessionManifests
             .filter { fileManager.fileExists(atPath: manifestStore.url(for: $0.id).path) }
             .flatMap(referencedFileNames(of:)))
-        if shouldStop() { return results }
         let candidates = try interruptedCandidates(excluding: retainedFiles, presentAtStart: presentAtStart)
         for candidate in candidates {
             if shouldStop() { return results }

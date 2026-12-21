@@ -185,10 +185,17 @@ struct RecoveryHardeningTests {
         #expect(FileManager.default.fileExists(atPath: leftover.path))
         #expect(!FileManager.default.fileExists(atPath: folder.failedURL(leftover.lastPathComponent).path))
 
-        let rest = try await service.recoverInterruptedRecordings()
-        #expect(rest.count == 2)
-        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 3)
+        // Told to stop once the sessions are done: the leftover file stays too.
+        let third = CallCounter()
+        let sessionsOnly = try await service.recoverInterruptedRecordings(shouldStop: { third.next() > 1 })
+        #expect(sessionsOnly.count == 1)
         #expect(try store.loadAll().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: leftover.path))
+
+        let rest = try await service.recoverInterruptedRecordings()
+        #expect(rest.count == 1)
+        #expect(try RecordingLibrary(folderURL: folder.url).loadRecordings().count == 3)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
     }
 
     /// A pass that was skipped may still be finishing a step when the next

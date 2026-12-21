@@ -327,7 +327,8 @@ struct SaveAndRecoveryExitsTests {
         await caller.value
 
         // No second pass while the skipped one has not come to rest.
-        await model.recoverInterruptedRecordings()
+        Task { await model.recoverInterruptedRecordings() }
+        try await Task.sleep(for: .milliseconds(100))
         #expect(await pass.runs == 1)
         #expect(model.workflowState == .ready)
 
