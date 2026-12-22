@@ -69,6 +69,13 @@ jobs:
           fi
           printf 'import ApplicationServices\nprint("AXIsProcessTrusted (swift interpreter):", AXIsProcessTrusted())\n' > "$RUNNER_TEMP/ax.swift"
           swift "$RUNNER_TEMP/ax.swift" || echo "AXIsProcessTrusted probe failed"
+      - name: Quit during a save that never ends
+        # Every way out of a stuck save, in the running app: the process must
+        # exit by itself and the next launch must recover the recording.
+        timeout-minutes: 10
+        env:
+          MSR_QUIT_SKIP_BUILD: "1"
+        run: scripts/quit_while_saving_test.sh
       - name: UI walkthrough (skip live provider checks)
         timeout-minutes: 12
         env:

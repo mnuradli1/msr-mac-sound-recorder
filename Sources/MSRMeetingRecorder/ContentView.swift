@@ -130,6 +130,9 @@ struct ContentView: View {
     /// note never hides "Recording saved".
     private var notices: some View {
         VStack(spacing: 0) {
+            if viewModel.savingTakesLong {
+                stillSavingBanner
+            }
             sessionNotices
             if let billing = viewModel.billingNotice {
                 billingBanner(billing)
@@ -181,6 +184,34 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(tone.border).frame(height: 1)
         }
+    }
+
+    /// A save that takes long (or a quit waiting for one): says so and offers
+    /// the one way out, quitting. The next launch recovers the recording.
+    private var stillSavingBanner: some View {
+        let tone: Tone = AppNoticeSeverity.info.tone
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: AppNoticeSeverity.info.iconName)
+                .foregroundStyle(tone.accent)
+            (Text("MSR is still saving the recording. Long recordings can take a few minutes. If it does not finish, you can quit: the recording is recovered the next time MSR opens.")
+                + Text(viewModel.quitsWhenSaved ? " " + viewModel.L("MSR quits as soon as the save is done.") : ""))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Quit…") { viewModel.requestQuitWhileSaving() }
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("msr.notice.saving.quit")
+        }
+        .font(.system(size: 12.5, weight: .medium))
+        .padding(.vertical, 8)
+        .padding(.horizontal, Theme.gutter)
+        .background(tone.background)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(tone.border).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("msr.notice.saving")
     }
 
     /// The recordings folder does not answer (an unmounted or sleeping

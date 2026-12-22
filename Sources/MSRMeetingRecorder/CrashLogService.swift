@@ -73,6 +73,11 @@ final class MSRApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var viewModel: AppViewModel?
     /// A `.terminateLater` reply is pending while the session is being saved.
     var isFinalizingBeforeQuit = false
+    /// The user chose to quit without waiting for the save.
+    var quitWithoutWaiting = false
+    /// A Quit that waited for the save was handed back because the save
+    /// takes long: the app quits when the save is done.
+    var quitsWhenSaved = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         Self.refuseUnsafeScriptedRun()

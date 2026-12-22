@@ -35,6 +35,15 @@ public final class FileReplayRecorder: AudioRecording, @unchecked Sendable {
     private var outputURL: URL?
     private var levelTask: Task<Void, Never>?
 
+    /// Scripted runs of a save that never ends: from this `stop()` on (1 =
+    /// the first), it writes the audio (as a capture that was running has)
+    /// and then never returns.
+    public var holdsFromStop: Int?
+    /// With `holdsFromStop`: the hold ends after this many seconds (a save
+    /// that is only slow). `nil` holds for good.
+    public var holdSeconds: Double?
+    private var stops = 0
+
     public init(clipURL: URL) {
         self.clipURL = clipURL
     }
@@ -90,11 +99,12 @@ public final class FileReplayRecorder: AudioRecording, @unchecked Sendable {
     }
 
     public func stop() async throws {
-        let (destination, task): (URL?, Task<Void, Never>?) = lock.withLock {
+        let (destination, task, holds): (URL?, Task<Void, Never>?, Bool) = lock.withLock {
             let snapshot = (outputURL, levelTask)
             levelTask = nil
             recording = false
-            return snapshot
+            stops += 1
+            return (snapshot.0, snapshot.1, holdsFromStop.map { stops >= $0 } ?? false)
         }
         task?.cancel()
 
@@ -104,5 +114,12 @@ public final class FileReplayRecorder: AudioRecording, @unchecked Sendable {
             try fileManager.removeItem(at: destination)
         }
         try fileManager.copyItem(at: clipURL, to: destination)
+        if holds, let holdSeconds {
+            try? await Task.sleep(for: .seconds(holdSeconds))
+            return
+        }
+        while holds {
+            try? await Task.sleep(for: .seconds(3_600))
+        }
     }
 }

@@ -15,6 +15,12 @@ struct MSRMeetingRecorderApp: App {
                 .background(MainWindowTagger())
                 .task {
                     applicationDelegate.viewModel = viewModel
+                    viewModel.quitWhileSavingHandler = { [weak applicationDelegate] in
+                        applicationDelegate?.quitWhileSaving()
+                    }
+                    viewModel.savingTakesLongHandler = { [weak applicationDelegate] in
+                        applicationDelegate?.handBackQuitWaitingForSave()
+                    }
                     UISnapshotCapture.prepareIfRequested(viewModel: viewModel)
                     viewModel.startLocalAPI()
                     await viewModel.bootstrap()
@@ -286,8 +292,20 @@ private final class MainWindowTaggerView: NSView {
 extension MSRApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let viewModel else { return .terminateNow }
-        // A second Quit while saving: the pending reply already ends the app.
-        guard !isFinalizingBeforeQuit else { return .terminateCancel }
+        // A Quit while a save has been running for long, "Quit…" in the
+        // still-saving notice, or a second Quit (from the Dock or a script;
+        // the keyboard and the window do not reach the app while a reply is
+        // pending) while the first waits for the save: the way out of a save
+        // that never ends. The next launch recovers the recording. "Keep
+        // Saving" changes nothing: the app still quits when the save is done.
+        if isFinalizingBeforeQuit || viewModel.savingTakesLong || quitWithoutWaiting {
+            guard quitWithoutWaiting || Self.confirmQuitWhileSaving(viewModel) else { return .terminateCancel }
+            quitWithoutWaiting = true
+            let replyPending = isFinalizingBeforeQuit
+            isFinalizingBeforeQuit = true
+            replyAfterNotes(viewModel)
+            return replyPending ? .terminateCancel : .terminateLater
+        }
         // An upload the provider may be processing would need sending (and
         // billing) again after a relaunch: ask first. Automated runs
         // (scenarios, snapshots) never block on a dialog.
@@ -295,24 +313,96 @@ extension MSRApplicationDelegate {
             return .terminateCancel
         }
         // Unsaved editor text and debounced note-folder writes (#13) are
-        // written now; the quit waits for them at most ~2 s.
-        let notesPending = viewModel.prepareNotesForQuit()
+        // written now; the quit waits for them at most ~2 s. With a session
+        // to save, the editor text never waits on a library the save may be
+        // holding: it is written again once the save is done (below).
+        let notesPending: Bool
+        if viewModel.needsFinalizeBeforeQuit {
+            viewModel.prepareNotesForQuitWithoutWaiting()
+            notesPending = true
+        } else {
+            notesPending = viewModel.prepareNotesForQuit()
+        }
         guard viewModel.needsFinalizeBeforeQuit || notesPending else { return .terminateNow }
         isFinalizingBeforeQuit = true
+        if viewModel.needsFinalizeBeforeQuit { viewModel.quitIsWaitingForSave() }
         Task { @MainActor in
             await viewModel.finalizeBeforeQuit()
             // Finalizing may have changed notes again (a saved recording).
             _ = viewModel.prepareNotesForQuit()
             await viewModel.finishNotesBeforeQuit()
-            self.isFinalizingBeforeQuit = false
-            NSApp.reply(toApplicationShouldTerminate: true)
+            if self.isFinalizingBeforeQuit {
+                self.isFinalizingBeforeQuit = false
+                NSApp.reply(toApplicationShouldTerminate: true)
+            } else if self.quitsWhenSaved {
+                // The Quit was handed back while the save ran long.
+                self.quitsWhenSaved = false
+                self.quitWithoutWaiting = true
+                Self.requestTermination()
+            }
         }
         return .terminateLater
+    }
+
+    /// The save a Quit waits for is taking long. While the reply is pending
+    /// the app answers neither the keyboard nor its window, so the way out
+    /// the notice offers could not be used: the Quit is handed back (the
+    /// window works again) and carried out when the save is done.
+    func handBackQuitWaitingForSave() {
+        guard isFinalizingBeforeQuit, !quitWithoutWaiting else { return }
+        isFinalizingBeforeQuit = false
+        quitsWhenSaved = true
+        viewModel?.quitsWhenSaved = true
+        NSApp.reply(toApplicationShouldTerminate: false)
     }
 
     private static var isAutomatedRun: Bool {
         let environment = ProcessInfo.processInfo.environment
         return ["MSR_UI_SCENARIO", "MSR_UI_SNAPSHOT_PATH"].contains { !(environment[$0] ?? "").isEmpty }
+    }
+
+    /// "Quit…" in the still-saving notice: asks, then quits without waiting
+    /// for the save, whether or not a Quit is already waiting for it.
+    func quitWhileSaving() {
+        guard let viewModel, Self.confirmQuitWhileSaving(viewModel) else { return }
+        quitWithoutWaiting = true
+        if isFinalizingBeforeQuit {
+            // A Quit is already waiting: answer it.
+            replyAfterNotes(viewModel)
+        } else {
+            Self.requestTermination()
+        }
+    }
+
+    /// Quits without waiting for the save: editor text and note writes get
+    /// their bounded chance (never a wait on the library), then the pending
+    /// `applicationShouldTerminate` is answered.
+    private func replyAfterNotes(_ viewModel: AppViewModel) {
+        viewModel.prepareNotesForQuitWithoutWaiting()
+        Task { @MainActor in
+            await viewModel.finishNotesBeforeQuit()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+    }
+
+    /// "Quit before the recording is saved?" — `true` to quit now. Automated
+    /// runs never block on a dialog: `MSR_UI_SCENARIO_QUIT_ANSWER=quit` answers.
+    private static func confirmQuitWhileSaving(_ viewModel: AppViewModel) -> Bool {
+        if isAutomatedRun {
+            return ProcessInfo.processInfo.environment["MSR_UI_SCENARIO_QUIT_ANSWER"] == "quit"
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = viewModel.L("Quit before the recording is saved?")
+        var detail = viewModel.L("MSR is still saving. If you quit now, the recording is recovered the next time MSR opens.")
+        if viewModel.transcriptionUploadInFlight {
+            // The question a quit during an upload asks, in the same dialog.
+            detail += " " + viewModel.L("A transcription is in progress. Quit anyway?") + " " + viewModel.L("It may need to be sent again.")
+        }
+        alert.informativeText = detail
+        alert.addButton(withTitle: viewModel.L("Keep Saving"))
+        alert.addButton(withTitle: viewModel.L("Quit Now"))
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// "A transcription is in progress. Quit anyway?" — `true` to quit.
@@ -331,7 +421,9 @@ extension MSRApplicationDelegate {
     /// `.terminateLater` wait would hold the main queue and the finalization
     /// task above could never run.
     static func requestTermination() {
-        RunLoop.main.perform {
+        // Common modes: also while a first Quit waits (`.terminateLater`
+        // runs the loop in the modal-panel mode).
+        RunLoop.main.perform(inModes: [.common]) {
             MainActor.assumeIsolated { NSApp.terminate(nil) }
         }
     }

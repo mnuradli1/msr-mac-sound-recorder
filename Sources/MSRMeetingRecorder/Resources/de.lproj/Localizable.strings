@@ -593,3 +593,17 @@
 "The notes folder is not responding. Notes are saved when it answers again; you can also choose another folder." = "Der Notizenordner reagiert nicht. Die Notizen werden gesichert, sobald er wieder reagiert; Sie können auch einen anderen Ordner wählen.";
 "The recordings folder is not responding." = "Der Aufnahmeordner reagiert nicht.";
 "The recordings folder is not responding. If it is on an external or network drive, check that it is connected. The list updates when the folder answers." = "Der Aufnahmeordner reagiert nicht. Liegt er auf einem externen oder Netzlaufwerk, prüfen Sie die Verbindung. Die Liste wird aktualisiert, sobald der Ordner reagiert.";
+"Recovery skipped. What is left is recovered the next time MSR opens." = "Wiederherstellung übersprungen. Der Rest wird beim nächsten Öffnen von MSR wiederhergestellt.";
+"Recovering an interrupted recording. To record now, skip this: what is left is recovered the next time MSR opens." = "Eine unterbrochene Aufnahme wird wiederhergestellt. Um jetzt aufzunehmen, überspringen Sie dies: Der Rest wird beim nächsten Öffnen von MSR wiederhergestellt.";
+"Interrupted recording recovered: %@" = "Unterbrochene Aufnahme wiederhergestellt: %@";
+"Saving: closing the capture" = "Sichern: Aufnahme wird geschlossen";
+"Saving: joining the segments" = "Sichern: Segmente werden zusammengefügt";
+"Saving: checking the audio" = "Sichern: Audio wird geprüft";
+"Saving: adding to the library" = "Sichern: Wird zur Mediathek hinzugefügt";
+"MSR is still saving the recording. Long recordings can take a few minutes. If it does not finish, you can quit: the recording is recovered the next time MSR opens." = "MSR sichert die Aufnahme noch. Lange Aufnahmen können einige Minuten dauern. Wenn es nicht fertig wird, können Sie beenden: Die Aufnahme wird beim nächsten Öffnen von MSR wiederhergestellt.";
+"Quit…" = "Beenden …";
+"Quit before the recording is saved?" = "Beenden, bevor die Aufnahme gesichert ist?";
+"MSR is still saving. If you quit now, the recording is recovered the next time MSR opens." = "MSR sichert noch. Wenn Sie jetzt beenden, wird die Aufnahme beim nächsten Öffnen von MSR wiederhergestellt.";
+"Keep Saving" = "Weiter sichern";
+"Quit Now" = "Jetzt beenden";
+"MSR quits as soon as the save is done." = "MSR wird beendet, sobald die Sicherung abgeschlossen ist.";

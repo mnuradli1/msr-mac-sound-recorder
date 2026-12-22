@@ -16,9 +16,11 @@ import MSRCore
 /// - `MSR_UI_SNAPSHOT_TAB`: `review`, `notes` or `export`.
 /// - `MSR_UI_SNAPSHOT_BILLING_PAUSE`: `1` shows the selected recording queued
 ///   behind a billing pause (banner with "Resume queue"), in memory only.
-/// - `MSR_UI_SNAPSHOT_BUSY`: a list of `summary`, `folder`, `notes` shows the
-///   selected recording's summary in flight, the recordings folder not
-///   responding, and "Save all" in progress on a notes folder that does not answer.
+/// - `MSR_UI_SNAPSHOT_BUSY`: a list of `summary`, `folder`, `notes`, `saving`,
+///   `recovery` shows the selected recording's summary in flight, the
+///   recordings folder not responding, "Save all" in progress on a notes
+///   folder that does not answer, a save that takes long, and a recovery
+///   pass that can be skipped.
 /// - `MSR_UI_SNAPSHOT_QUEUE_HOLD`: `key`, `offline`, `retry` or `storage` shows the
 ///   selected recording queued and held for that reason, in memory only.
 /// - `MSR_UI_SNAPSHOT_SEARCH`: a recording search query to type before capture.
